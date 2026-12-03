@@ -131,12 +131,11 @@ SAVE_CLASSES = {
     "Image Saver": "images",
     "Image Saver Simple": "images",
     "Image Saver (From Pipe)": "images",
-    # ComfyUI-Lora-Manager, comfyui-kjnodes, ComfyUI-Easy-Use, NamingSave
+    # ComfyUI-Lora-Manager, comfyui-kjnodes, ComfyUI-Easy-Use
     "Save Image (LoraManager)": "images",
     "SaveImageKJ": "images",
     "SaveImageWithAlpha": "images",
     "easy imageSave": "images",
-    "SaveImageNaming": "images",
 }
 # Nodes that only show pictures. IIB indexes saved images, so these are used only when
 # no save node leads to a sampler.
@@ -388,9 +387,8 @@ SHOW_FOLLOW_KEYS = ("anything", "source", "input", "value", "text")  # the first
 # name. For inputs not covered by the generic text keys ("value", "text", …) whose
 # name can't be added there because it means something else on other nodes
 # (TextGenerate's 'prompt' is the LLM's input, not its output).
-TEXT_PASSTHROUGH = {
-    "LLMPromptEnhancer": "prompt",
-}
+# None are built in; the caller adds them (``Rules.extend``, ``load_rules``).
+TEXT_PASSTHROUGH: dict = {}
 TEXT_KEYS = ("value", "text", "string", "populated_text", "trigger_words")
 
 # Nodes with several outputs whose widgets are the values: output slot -> widget

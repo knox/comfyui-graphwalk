@@ -484,7 +484,7 @@ hand.
 
 #### Output nodes
 
-- Save nodes taking the pictures at `images`: `SaveImage` · `SaveImageAdvanced` · `SaveAnimatedWEBP` · `SaveAnimatedPNG` · `SaveWEBM` · `Image Saver` · `Image Saver Simple` · `Image Saver (From Pipe)` · `Save Image (LoraManager)` · `SaveImageKJ` · `SaveImageWithAlpha` · `easy imageSave` · `SaveImageNaming`
+- Save nodes taking the pictures at `images`: `SaveImage` · `SaveImageAdvanced` · `SaveAnimatedWEBP` · `SaveAnimatedPNG` · `SaveWEBM` · `Image Saver` · `Image Saver Simple` · `Image Saver (From Pipe)` · `Save Image (LoraManager)` · `SaveImageKJ` · `SaveImageWithAlpha` · `easy imageSave`
 - Save nodes taking the pictures at `video`: `SaveVideo`
 - Preview nodes: `ImageSender` · `PreviewAnimation` · `PreviewBridge` · `PreviewImage` · `SaveImageWebsocket`
 - Inputs followed from a picture back to its latent: `images` · `image` · `pixels` · `video` · `latent` · `latent_image` · `samples` · `LATENT`
@@ -572,7 +572,6 @@ hand.
 
 #### Text and values
 
-- `LLMPromptEnhancer`: text passes through from `prompt`
 - `Any to String (Image Saver)`: text and values pass through from `value`
 - Display nodes, followed through the first connected of `anything` · `source` · `input` · `value` · `text`: `Display Any (rgthree)` · `Display Float (rgthree)` · `Display Int (rgthree)` · `DisplayAny` · `easy showAnything` · `PreviewAny` · `ShowText` · `ShowText|pysssss`
 - Widgets of plain value nodes: text `value` · `text` · `string` · `populated_text` · `trigger_words`; seeds `value` · `int` · `float` · `seed` · `number` · `result`; names `value`; other numbers `value` · `int` · `float` · `number` · `result`
