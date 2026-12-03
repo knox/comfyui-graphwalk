@@ -1,5 +1,6 @@
 """The README's node lists are generated from graphwalk.py's rule tables (tools/supported_nodes.py)."""
 
+import dataclasses
 import importlib.util
 import io
 import tempfile
@@ -61,6 +62,27 @@ class Rendering(unittest.TestCase):
         namespace.__dict__.update(vars(CORE))
         namespace.NEW_TABLE = {"SomeNode"}
         self.assertEqual(tool.unlisted_tables(namespace), ["NEW_TABLE"])
+
+    def test_a_rules_table_the_lists_do_not_read_is_reported(self):
+        rules = CORE.DEFAULT_RULES
+        wider = dataclasses.make_dataclass("WiderRules", [("new_table", frozenset)], bases=(type(rules),), frozen=True)
+        values = {field.name: getattr(rules, field.name) for field in dataclasses.fields(rules)}
+        namespace = type("Module", (), {})()
+        namespace.__dict__.update(vars(CORE))
+        namespace.DEFAULT_RULES = wider(**values, new_table=frozenset({"SomeNode"}))
+        self.assertEqual(tool.unlisted_tables(namespace), ["new_table"])
+
+    def test_the_default_definition_of_a_rules_table_is_not_reported_on_its_own(self):
+        # TEXT_PASSTHROUGH is the default of the field text_passthrough, which the lists read
+        self.assertNotIn("TEXT_PASSTHROUGH", tool.unlisted_tables(CORE))
+        self.assertEqual(tool.unlisted_tables(CORE), [])
+
+    def test_the_lists_come_from_the_default_rules(self):
+        namespace = type("Module", (), {})()
+        namespace.__dict__.update(vars(CORE))
+        namespace.DEFAULT_RULES = CORE.DEFAULT_RULES.extend({"cond_blank": ["MyZeroOut"]})
+        self.assertIn("`MyZeroOut`", tool.render(namespace))
+        self.assertNotIn("`MyZeroOut`", tool.render(CORE))
 
 
 class WriteAndCheck(unittest.TestCase):
