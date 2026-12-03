@@ -57,7 +57,8 @@ describes its form. Set the environment variable `IIB_COMFYUI_PARSER_RULES` to i
 (in a container: the path inside it, with the file mounted) before IIB starts. The rules
 are read once at startup, so changing the file or the variable needs a restart of IIB
 (a container is best re-created, as an editor that replaces the file can leave the mount
-with the old content).
+with the old content). Use an absolute path: a relative one is taken relative to the working
+directory of the IIB process, and `~` is not expanded.
 
 The log tells what happened:
 
@@ -328,12 +329,20 @@ be used, and each takes the form of its table:
 The [node lists](#node-lists) show what each table holds for the built-in classes.
 
 **Adding, not overriding.** The file adds classes. The same entry as a built-in one is
-fine; an entry that gives a built-in class another meaning (`"save_classes":
-{"SaveImage": "video"}`) is an error.
+fine; an entry that gives a built-in class another meaning is an error. That holds across
+tables too: a class that is already in one table cannot be added to another (`"save_classes":
+{"PreviewImage": "images"}` while `PreviewImage` is a preview node, `"cond_blank":
+["ConditioningSetArea"]`, `"sigmas_resizers": ["BasicScheduler"]`), and neither can the
+classes the code of the walker treats by name (`Reroute`, the LoRA loaders, `RegexReplace`,
+`StringConcatenate`, …, listed in `BUILT_IN_CLASSES`). The error names the table the class
+is in. A class of your own can be in several tables (a scheduler that is also a sigmas
+passthrough), as long as the file adds it to all of them at once.
 
 **All or nothing.** The file is checked as a whole before any of it applies: a JSON
 object, only known keys (a typo such as `text_passtrough` is caught, with a suggestion),
-the form of every entry, a key twice in one object, a conflict with the defaults. If
+the form of every entry (a rule that names nothing, such as `"guiders": {"MyGuider": {}}`
+or `"output_widgets": {"MyNode": [null]}`, is an error), a key twice in one object, a
+conflict with the defaults. If
 anything is wrong, `RulesError` lists every problem with table and class, and none of the
 file applies. In the IIB adapter that means a warning in the log and the built-in classes
 (see [Install](#node-classes-of-your-own-optional)).

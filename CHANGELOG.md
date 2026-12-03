@@ -20,9 +20,11 @@ added to `__all__`. The output is unchanged except for two nodes, see Removed.
   and field lists (`TEXT_KEYS`, `IMAGE_INPUTS`, …) apply to every node and stay constants.
 - `load_rules(path)` reads a JSON rules file (the keys are the 24 table names) and
   extends the defaults with it. The whole file is checked first; a wrong entry (unknown
-  table, wrong form, a `Switch` with fields its kind does not use, a conflict with a
-  default) raises one `RulesError` that lists every problem, and nothing of the file
-  applies.
+  table, wrong form, a `Switch` with fields its kind does not use, a rule that names
+  nothing, a conflict with a default) raises one `RulesError` that lists every problem,
+  and nothing of the file applies. A class that is already in one table cannot be added
+  to another, and neither can the classes the walker's code treats by name
+  (`BUILT_IN_CLASSES`); the error names the table the class is in.
 - `python3 graphwalk.py <image.png | prompt.json> --rules FILE`.
 - IIB adapter: the variable `IIB_COMFYUI_PARSER_RULES` names a rules file. A missing
   variable means the default rules; an unreadable or invalid file is logged as a warning
