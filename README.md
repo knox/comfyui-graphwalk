@@ -49,6 +49,28 @@ generates the list of [supported nodes](#supported-nodes) (see [Tests](#tests)).
 
 Every **newly scanned** image is now parsed by the plugin.
 
+### Node classes of your own (optional)
+
+Nodes the plugin does not know (your own, or from a package it does not list) are read
+through a JSON rules file; [Rules for nodes of your own](#rules-for-nodes-of-your-own)
+describes its form. Set the environment variable `IIB_COMFYUI_PARSER_RULES` to its path
+(in a container: the path inside it, with the file mounted) before IIB starts. The rules
+are read once at startup, so changing the file or the variable needs a restart of IIB
+(a container is best re-created, as an editor that replaces the file can leave the mount
+with the old content).
+
+The log tells what happened:
+
+- no variable: nothing is logged, the built-in classes apply;
+- `ComfyUI Graph-Walk: rules from <path> (<n> entries added to the defaults)`: the file
+  is in use;
+- `ComfyUI Graph-Walk: rules file ignored, using the default rules
+  (IIB_COMFYUI_PARSER_RULES): <reason>`: the file cannot be read or has errors (all of
+  them are listed). Nothing of it applies and images are parsed with the built-in
+  classes, so nodes that need the file are read without it until it is fixed and IIB
+  restarted; check the log after every change. Images parsed meanwhile are not updated
+  by the fix, see [Refresh already-indexed images](#refresh-already-indexed-images-one-time).
+
 ## Refresh already-indexed images (one-time)
 
 IIB caches parsed metadata in its SQLite DB (`iib.db`), so already-indexed images keep
@@ -258,11 +280,71 @@ resources](#image-saver-resources) from an A1111 text; passed as second argument
 `graphwalk.__version__` is the version of the core; the [changelog](CHANGELOG.md)
 lists what changed. Import `graphwalk`, not `main`: `main.py` needs IIB.
 
+### Rules for nodes of your own
+
+The walker knows the node classes of the [rule tables](#supported-nodes) (`DEFAULT_RULES`).
+Classes of your own (a custom text node, a loader) are added as data, not by editing
+`graphwalk.py`. Only the class tables can be extended: the lists of input and widget
+names that apply to every node stay as they are, as a change there would alter how other
+people's nodes are read.
+
+```python
+rules = graphwalk.load_rules("rules.json")  # DEFAULT_RULES plus the file
+info = graphwalk.extract_from_prompt(prompt, rules)
+```
+
+`load_rules(path)` raises `OSError` for a file it cannot read and `RulesError` (a
+`ValueError`) for one it cannot use. `extract_from_prompt(prompt, rules)` and
+`trace_from_prompt(prompt, rules)` take any `Rules` object; without `rules`, the walk
+uses `DEFAULT_RULES`. `DEFAULT_RULES.extend(data)` does the same for data you already
+have as a dict. On the command line: `python3 graphwalk.py <image.png | prompt.json>
+--rules rules.json [--trace]`; `tools/compare_versions.py --rules FILE` compares two
+versions with it. In IIB the file is named by the variable `IIB_COMFYUI_PARSER_RULES`,
+see [Install](#node-classes-of-your-own-optional).
+
+**The file** is one JSON object. Its keys are the names of the fields of `Rules`, which
+are the table names in lower case (`TEXT_PASSTHROUGH` is `text_passthrough`); all 24 can
+be used, and each takes the form of its table:
+
+- a table that is a set of classes takes a list of class names:
+  `"cond_blank": ["MyZeroOut"]`;
+- a table that maps a class to its input or widget takes an object:
+  `"text_passthrough": {"MyNode": "prompt"}`, `"save_classes": {"MySave": "images"}`;
+- tables whose entries are several names take a list of names (`text_encoders`,
+  `model_loaders`; `output_widgets` with `null` for a slot that carries nothing), and
+  `noise_seeds`, `sampler_nodes` and `schedulers` take a name or `null`;
+- `guiders` takes an object `{"positive": …, "negative": …, "cfg": …}` of input names,
+  `switches` an object with the fields of `Switch` (`kind` is required, the other fields
+  must be those the kind uses).
+
+```json
+{
+  "text_passthrough": {"LLMPromptEnhancer": "prompt"},
+  "save_classes": {"SaveImageNaming": "images"},
+  "cond_blank": ["MyZeroOut"]
+}
+```
+
+The [node lists](#node-lists) show what each table holds for the built-in classes.
+
+**Adding, not overriding.** The file adds classes. The same entry as a built-in one is
+fine; an entry that gives a built-in class another meaning (`"save_classes":
+{"SaveImage": "video"}`) is an error.
+
+**All or nothing.** The file is checked as a whole before any of it applies: a JSON
+object, only known keys (a typo such as `text_passtrough` is caught, with a suggestion),
+the form of every entry, a key twice in one object, a conflict with the defaults. If
+anything is wrong, `RulesError` lists every problem with table and class, and none of the
+file applies. In the IIB adapter that means a warning in the log and the built-in classes
+(see [Install](#node-classes-of-your-own-optional)).
+
 ## Supported nodes
 
 What a node does is data in the rule tables near the top of
-[graphwalk.py](graphwalk.py). The sections below explain the rules; the
-[node lists](#node-lists) at the end are generated from the tables.
+[graphwalk.py](graphwalk.py), the defaults of the `Rules` the walker reads (nodes of your
+own: [Rules for nodes of your own](#rules-for-nodes-of-your-own)). The sections below
+explain the rules; the [node lists](#node-lists) at the end are generated from the
+tables.
 
 ### Samplers
 
@@ -609,8 +691,13 @@ hand.
 
 ## Adding a node
 
-The walker is generic. Most gaps are fixed by adding a class name to the right table
-near the top of [graphwalk.py](graphwalk.py):
+The walker is generic. Most gaps are fixed by adding a class name to the right table.
+
+For a node of your own (one nobody else has) use a [rules
+file](#rules-for-nodes-of-your-own): the tables below are also the keys of the file, in
+lower case, and the entries take the same form. Add a node to the tables near the top of
+[graphwalk.py](graphwalk.py) only when it belongs to ComfyUI core or to a package others
+use, and so helps everyone; the list of tables:
 
 - pure model passthrough (e.g. another LoRA loader or a merge) → already handled (any
   `model` / `model1` / `model2` edge is followed generically); no change needed
