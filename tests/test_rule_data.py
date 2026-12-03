@@ -201,6 +201,8 @@ class Extend(unittest.TestCase):
         self.assertEqual(DEFAULT_RULES.extend(data), DEFAULT_RULES)
 
     def test_a_default_class_with_another_meaning_is_an_error(self):
+        # no default text passthrough exists: the class the caller added first is the known one
+        base = DEFAULT_RULES.extend({"text_passthrough": {"MyEnhancer": "prompt"}})
         cases = {
             "save_classes": {"SaveImage": "video"},
             "custom_samplers": {"SamplerCustom": "advanced"},
@@ -211,7 +213,7 @@ class Extend(unittest.TestCase):
             "noise_seeds": {"DisableNoise": "noise_seed"},
             "sampler_nodes": {"KSamplerSelect": "euler"},
             "schedulers": {"BasicScheduler": "basic"},
-            "text_passthrough": {"LLMPromptEnhancer": "text"},
+            "text_passthrough": {"MyEnhancer": "text"},
             "output_widgets": {"String Literal (Image Saver)": ["int"]},
             "value_passthrough": {"Any to String (Image Saver)": "text"},
             "switches": {"ComfySwitchNode": {"kind": "soft"}},
@@ -220,7 +222,7 @@ class Extend(unittest.TestCase):
             with self.subTest(name):
                 (cls,) = data
                 with self.assertRaises(RulesError) as caught:
-                    DEFAULT_RULES.extend({name: data})
+                    base.extend({name: data})
                 (message,) = caught.exception.errors
                 self.assertIn(f"{name}[{cls!r}]", message)
                 self.assertIn("already", message)
