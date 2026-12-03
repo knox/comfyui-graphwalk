@@ -37,6 +37,7 @@ END = "<!-- supported-nodes:end -->"
 NOT_LISTED = {
     "SEED_FIELDS",  # names of the inputs that hold a seed
     "STRING_FIELDS",  # names of the inputs that hold a string
+    "BUILT_IN_CLASSES",  # classes the code treats by name; rules cannot add them to a table
 }
 
 

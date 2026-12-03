@@ -1,6 +1,7 @@
 """Rules as data: ``Rules``, ``DEFAULT_RULES``, ``Rules.extend``, ``load_rules`` and ``RulesError``."""
 
 import dataclasses
+import re
 import sys
 import tempfile
 import unittest
@@ -341,6 +342,174 @@ class Extend(unittest.TestCase):
         self.assertIsInstance(error, ValueError)
         self.assertEqual(error.source, "/some/rules.json")
         self.assertEqual(str(error), "invalid rules in /some/rules.json (1 error)\n  - one")
+
+
+class OneMeaningPerClass(unittest.TestCase):
+    """A class that has a meaning in one table (or in the code) cannot be added to another: adding is not overriding."""
+
+    def error_of(self, data):
+        with self.assertRaises(RulesError) as caught:
+            DEFAULT_RULES.extend(data)
+        return "\n".join(caught.exception.errors)
+
+    def test_a_class_of_another_table_is_an_error_naming_that_table(self):
+        cases = [
+            ({"save_classes": {"PreviewImage": "images"}}, "save_classes['PreviewImage']", "preview_classes"),
+            ({"value_passthrough": {"Input Parameters (Image Saver)": "seed"}}, "value_passthrough", "output_widgets"),
+            ({"sigmas_resizers": ["BasicScheduler"]}, "sigmas_resizers['BasicScheduler']", "schedulers"),
+            ({"cond_blank": ["ConditioningSetArea"]}, "cond_blank['ConditioningSetArea']", "cond_passthrough"),
+            ({"text_encoders": {"KSamplerSelect": ["text"]}}, "text_encoders['KSamplerSelect']", "sampler_nodes"),
+            ({"sampler_noise_device": ["SamplerEulerAncestral"]}, "sampler_noise_device", "sampler_nodes"),
+            ({"sigmas_resizers": ["FlipSigmas"]}, "sigmas_resizers['FlipSigmas']", "sigmas_passthrough"),
+            ({"switches": {"CLIPTextEncode": {"kind": "bool"}}}, "switches['CLIPTextEncode']", "text_encoders"),
+            ({"sampler_classes": ["SaveImage"]}, "sampler_classes['SaveImage']", "save_classes"),
+        ]
+        for data, where, other in cases:
+            with self.subTest(data=data):
+                message = self.error_of(data)
+                self.assertIn(where, message)
+                self.assertIn("already used in", message)
+                self.assertIn(other, message)
+
+    def test_a_class_the_code_treats_by_name_is_an_error_in_every_table(self):
+        self.assertGreaterEqual(len(graphwalk.BUILT_IN_CLASSES), 13)
+        for cls in sorted(graphwalk.BUILT_IN_CLASSES):
+            for table, entry in (("model_loaders", {cls: ["lora_name"]}), ("cond_blank", [cls]),
+                                 ("text_passthrough", {cls: "string"})):
+                with self.subTest(cls=cls, table=table):
+                    if cls in getattr(DEFAULT_RULES, table):
+                        continue  # already there by default: listing it again is fine
+                    message = self.error_of({table: entry})
+                    self.assertIn(f"{table}[{cls!r}]", message)
+                    self.assertIn("the code of graphwalk", message)
+
+    def test_the_cases_of_the_review(self):
+        for data in (
+            {"model_loaders": {"LoraLoader": ["lora_name"]}},
+            {"save_classes": {"PreviewImage": "images"}},
+            {"value_passthrough": {"Input Parameters (Image Saver)": "seed"}},
+            {"sigmas_resizers": ["BasicScheduler"]},
+            {"cond_blank": ["ConditioningSetArea"]},
+        ):
+            with self.subTest(data=data):
+                self.error_of(data)
+
+    def test_the_same_class_in_its_own_tables_again_is_fine(self):
+        # a class that is in two tables by default (a loader that is also a multi-output node)
+        both = [t for t in MAP_TABLES + SET_TABLES
+                if "Checkpoint Loader with Name (Image Saver)" in getattr(DEFAULT_RULES, t)]
+        self.assertGreaterEqual(len(both), 2)
+        data = {t: ({"Checkpoint Loader with Name (Image Saver)": getattr(DEFAULT_RULES, t)[
+            "Checkpoint Loader with Name (Image Saver)"]} if t in MAP_TABLES else
+            ["Checkpoint Loader with Name (Image Saver)"]) for t in both}
+        data = {t: ({k: _entry_data(v) for k, v in d.items()} if isinstance(d, dict) else d) for t, d in data.items()}
+        self.assertEqual(DEFAULT_RULES.extend(data), DEFAULT_RULES)
+        # and the built-in classes that are in a table by default (the LoRA loaders in clip_passthrough)
+        self.assertEqual(DEFAULT_RULES.extend({"clip_passthrough": ["LoraLoader"]}), DEFAULT_RULES)
+
+    def test_a_new_class_may_be_in_several_tables_when_they_come_together(self):
+        rules = DEFAULT_RULES.extend({
+            "sigmas_passthrough": ["MyCut"], "sigmas_resizers": ["MyCut"],
+            "sampler_nodes": {"MySde": "my_sde"}, "sampler_noise_device": ["MySde"],
+            "text_encoders": {"MyBoth": ["text"]}, "cond_blank": ["MyBoth"],
+        })
+        self.assertIn("MyCut", rules.sigmas_resizers)
+        self.assertIn("MyBoth", rules.cond_blank)
+
+    def test_a_class_added_before_counts_as_known(self):
+        once = DEFAULT_RULES.extend({"sigmas_passthrough": ["MyCut"]})
+        with self.assertRaises(RulesError) as caught:
+            once.extend({"sigmas_resizers": ["MyCut"]})
+        self.assertIn("sigmas_passthrough", caught.exception.errors[0])
+        self.assertEqual(once.extend({"sigmas_passthrough": ["MyCut"]}), once)
+
+    def test_the_list_of_built_in_classes_matches_the_source(self):
+        source = (Path(graphwalk.__file__)).read_text(encoding="utf-8")
+        found = set(re.findall(r'\b(?:cls|class_type) == "([^"]+)"', source))
+        for group in re.findall(r'\b(?:cls|class_type) in \(([^)]*)\)', source):
+            found |= set(re.findall(r'"([^"]+)"', group))
+        self.assertTrue(found, "the pattern finds nothing")
+        self.assertEqual(found - graphwalk.BUILT_IN_CLASSES, set())
+        for constant in ("LM_LOADER", "LM_TEXT_LOADER", "LM_STACKER"):
+            self.assertIn(getattr(graphwalk, constant), graphwalk.BUILT_IN_CLASSES)
+
+    def test_the_rules_file_of_the_local_nodes_loads(self):
+        data = {"text_passthrough": {"LLMPromptEnhancer": "prompt"}, "save_classes": {"SaveImageNaming": "images"}}
+        rules = DEFAULT_RULES.extend(data)
+        self.assertEqual(rules.text_passthrough["LLMPromptEnhancer"], "prompt")
+        self.assertEqual(rules.save_classes["SaveImageNaming"], "images")
+
+
+class Robustness(unittest.TestCase):
+    def deep(self, depth=200000):
+        value = "x"
+        for _ in range(depth):
+            value = [value]
+        return value
+
+    def test_very_deep_data_is_a_rules_error(self):
+        for data in ({"cond_blank": [self.deep()]}, {"text_passthrough": {"A": self.deep()}},
+                     {"switches": {"A": {"kind": self.deep()}}}, {"text_encoders": {"A": [self.deep()]}}):
+            with self.subTest(table=next(iter(data))):
+                with self.assertRaises(RulesError):
+                    DEFAULT_RULES.extend(data)
+
+    def test_very_deep_json_is_a_rules_error(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, text in (("a.json", "[" * 200000), ("b.json", '{"cond_blank": ' + "[" * 200000)):
+            path = Path(folder.name) / name
+            path.write_text(text, encoding="utf-8")
+            with self.assertRaises(RulesError):
+                load_rules(path)
+
+    def test_messages_stay_short_whatever_the_data(self):
+        long_name = "N" * 5000
+        with self.assertRaises(RulesError) as caught:
+            DEFAULT_RULES.extend({"text_passthrough": {long_name: 3}, "cond_blank": [long_name, 7],
+                                  long_name: 1, "save_classes": {"SaveImage": long_name}})
+        for error in caught.exception.errors:
+            self.assertLess(len(error), 600, error[:100])
+
+    def test_the_summary_lists_the_first_errors_and_counts_the_rest(self):
+        errors = [f"cond_blank: {n} is wrong" + "!" * 500 for n in range(25)]
+        error = RulesError(errors, "/some/rules.json")
+        self.assertEqual(str(error).count("\n  - "), 25)
+        summary = error.summary()
+        self.assertTrue(summary.startswith("invalid rules in /some/rules.json (25 errors)"))
+        self.assertEqual(summary.count("\n  - "), 11)
+        self.assertTrue(summary.endswith("… and 15 more"))
+        self.assertLess(max(len(line) for line in summary.splitlines()), 210)
+        self.assertEqual(RulesError(["one"]).summary(), str(RulesError(["one"])))
+
+    def test_rules_are_hashable_and_equal_rules_hash_alike(self):
+        self.assertIsInstance(hash(DEFAULT_RULES), int)
+        data = {name: data for name, (data, _) in NEW.items()}
+        one, two = DEFAULT_RULES.extend(data), DEFAULT_RULES.extend(data)
+        self.assertEqual((one, hash(one)), (two, hash(two)))
+        self.assertNotEqual(one, DEFAULT_RULES)
+        self.assertEqual(len({DEFAULT_RULES, one, two}), 2)
+
+    def test_the_constructor_rejects_the_wrong_kind_of_table(self):
+        values = {name: getattr(DEFAULT_RULES, name) for name in TABLES}
+        for name in SET_TABLES:
+            for bad in ("ConditioningZeroOut", None, 3, {"A": "b"}):
+                with self.subTest(table=name, value=bad), self.assertRaises(TypeError) as caught:
+                    Rules(**{**values, name: bad})
+                self.assertIn(name, str(caught.exception))
+        for name in MAP_TABLES:
+            for bad in ("text", None, ["A"], {"A"}):
+                with self.subTest(table=name, value=bad), self.assertRaises(TypeError):
+                    Rules(**{**values, name: bad})
+        self.assertEqual(Rules(**values), DEFAULT_RULES)
+
+    def test_a_rule_that_names_nothing_is_an_error(self):
+        for data in ({"output_widgets": {"X": [None]}}, {"output_widgets": {"X": [None, None]}},
+                     {"guiders": {"X": {}}}, {"guiders": {"X": {"positive": None, "cfg": None}}}):
+            with self.subTest(data=data), self.assertRaises(RulesError) as caught:
+                DEFAULT_RULES.extend(data)
+            self.assertIn("X", caught.exception.errors[0])
+        DEFAULT_RULES.extend({"output_widgets": {"X": [None, "w"]}, "guiders": {"G": {"cfg": "c"}}})
 
 
 class LoadRules(unittest.TestCase):

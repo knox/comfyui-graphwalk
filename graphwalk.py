@@ -47,6 +47,7 @@ import dataclasses
 import difflib
 import json
 import re
+import reprlib
 import struct
 import sys
 import zlib
@@ -493,6 +494,27 @@ LM_LOADER = "Lora Loader (LoraManager)"
 LM_TEXT_LOADER = "LoRA Text Loader (LoraManager)"
 LM_STACKER = "Lora Stacker (LoraManager)"
 
+# Classes the code of the walker treats by name, whatever the tables say (``Walker._next``,
+# ``_text_of``, ``_node_loras``, ``_stack_loras``). Rules cannot add them to a table: that would
+# change how they are read. ``tests/test_rule_data.py`` checks the list against the source.
+BUILT_IN_CLASSES = frozenset(
+    {
+        "Reroute",
+        LM_LOADER,
+        LM_TEXT_LOADER,
+        LM_STACKER,
+        "Power Lora Loader (rgthree)",
+        "LoraLoader",
+        "LoraLoaderModelOnly",
+        "Lora Loader Stack (rgthree)",
+        "ImpactWildcardProcessor",
+        "RegexReplace",
+        "StringFunction|pysssss",
+        "StringFunction",
+        "StringConcatenate",
+    }
+)
+
 # ---------------------------------------------------------------------------
 # Rules as data
 # ---------------------------------------------------------------------------
@@ -515,10 +537,22 @@ class RulesError(ValueError):
     def __init__(self, errors, source=None):
         self.errors = tuple(errors)
         self.source = None if source is None else str(source)
+        super().__init__(self.summary(limit=None, width=None))
+
+    def summary(self, limit: int | None = 10, width: int | None = 200) -> str:
+        """
+        The message with at most ``limit`` errors (the rest as "… and N more") of at most ``width``
+        characters each, for a log. ``str(error)`` has all of them.
+        """
         where = f" in {self.source}" if self.source else ""
         count = len(self.errors)
+        lines = list(self.errors if limit is None else self.errors[:limit])
+        if width is not None:
+            lines = [line if len(line) <= width else line[: width - 1] + "…" for line in lines]
+        if limit is not None and count > limit:
+            lines.append(f"… and {count - limit} more")
         head = f"invalid rules{where} ({count} error{'' if count == 1 else 's'})"
-        super().__init__(head + "".join(f"\n  - {error}" for error in self.errors))
+        return head + "".join(f"\n  - {line}" for line in lines)
 
 
 _SWITCH_KINDS = {
@@ -532,13 +566,22 @@ _SWITCH_KINDS = {
 _GUIDER_FIELDS = Guider._fields
 
 
+_REPR = reprlib.Repr()
+_REPR.maxstring = _REPR.maxother = 60
+
+
+def _show(value) -> str:
+    """``repr(value)`` for a message: cut off at about 60 characters and a few levels deep, so data of any size or nesting is safe."""
+    return _REPR.repr(value)
+
+
 def _describe(value) -> str:
     return "null" if value is None else type(value).__name__
 
 
 def _name(value) -> str:
     if not isinstance(value, str) or not value:
-        raise ValueError(f"expected a name (a non-empty string), got {value!r}")
+        raise ValueError(f"expected a name (a non-empty string), got {_show(value)}")
     return value
 
 
@@ -548,7 +591,7 @@ def _optional_name(value):
 
 def _sequence(value, item, what: str) -> tuple:
     if not isinstance(value, (list, tuple)) or not value:
-        raise ValueError(f"expected a non-empty list of {what}, got {value!r}")
+        raise ValueError(f"expected a non-empty list of {what}, got {_show(value)}")
     return tuple(item(element) for element in value)
 
 
@@ -557,13 +600,16 @@ def _names(value) -> tuple:
 
 
 def _slots(value) -> tuple:
-    return _sequence(value, _optional_name, "names (null for a slot that carries nothing)")
+    slots = _sequence(value, _optional_name, "names (null for a slot that carries nothing)")
+    if all(slot is None for slot in slots):
+        raise ValueError("only empty slots: the rule names no widget at all")
+    return slots
 
 
 def _choice(*options):
     def check(value):
         if value not in options:
-            raise ValueError(f"expected one of {', '.join(map(repr, options))}, got {value!r}")
+            raise ValueError(f"expected one of {', '.join(map(_show, options))}, got {_show(value)}")
         return value
 
     return check
@@ -584,7 +630,10 @@ def _fields_of(value, allowed, what: str) -> dict:
 
 def _guider(value) -> Guider:
     given = _fields_of(value, _GUIDER_FIELDS, "with the input names positive, negative, cfg")
-    return Guider(**{key: _optional_name(given.get(key)) for key in _GUIDER_FIELDS})
+    guider = Guider(**{key: _optional_name(given.get(key)) for key in _GUIDER_FIELDS})
+    if all(value is None for value in guider):
+        raise ValueError("no input named: the rule reads nothing from the guider")
+    return guider
 
 
 def _switch(value) -> Switch:
@@ -593,8 +642,8 @@ def _switch(value) -> Switch:
         raise ValueError("missing 'kind' (one of " + ", ".join(map(repr, _SWITCH_KINDS)) + ")")
     kind = _choice(*_SWITCH_KINDS)(given["kind"])
     used, required = _SWITCH_KINDS[kind]
-    problems = [f"kind {kind!r} does not use {key!r}" for key in given if key != "kind" and key not in used]
-    problems += [f"kind {kind!r} needs {key!r}" for key in required if key not in given]
+    problems = [f"kind {_show(kind)} does not use {_show(key)}" for key in given if key != "kind" and key not in used]
+    problems += [f"kind {_show(kind)} needs {_show(key)}" for key in required if key not in given]
     if problems:
         raise ValueError("; ".join(problems))
     values = {}
@@ -605,7 +654,7 @@ def _switch(value) -> Switch:
             values[key] = _names(given[key])
         elif key == "base":
             if isinstance(given[key], bool) or not isinstance(given[key], int):
-                raise ValueError(f"'base' expected a whole number, got {given[key]!r}")
+                raise ValueError(f"'base' expected a whole number, got {_show(given[key])}")
             values[key] = given[key]
         else:
             values[key] = _name(given[key])
@@ -654,7 +703,7 @@ def _parse_table(table: str, value, errors: list):
             return None
         good = frozenset(item for item in value if isinstance(item, str) and item)
         errors.extend(
-            f"{table}: {item!r} is not a class name (a non-empty string)"
+            f"{table}: {_show(item)} is not a class name (a non-empty string)"
             for item in value
             if not isinstance(item, str) or not item
         )
@@ -665,12 +714,12 @@ def _parse_table(table: str, value, errors: list):
     parsed = {}
     for cls, raw in value.items():
         if not isinstance(cls, str) or not cls:
-            errors.append(f"{table}: {cls!r} is not a class name (a non-empty string)")
+            errors.append(f"{table}: {_show(cls)} is not a class name (a non-empty string)")
             continue
         try:
             parsed[cls] = entry(raw)
         except ValueError as exc:
-            errors.append(f"{table}[{cls!r}]: {exc}")
+            errors.append(f"{table}[{_show(cls)}]: {exc}")
     return parsed
 
 
@@ -710,11 +759,43 @@ class Rules:
     def __post_init__(self):
         for table, entry in _TABLE_SHAPES.items():
             value = getattr(self, table)
-            frozen = frozenset(value) if entry is None else MappingProxyType(dict(value))
+            if entry is None:
+                # a str would be taken for a set of characters
+                if not isinstance(value, (set, frozenset, list, tuple)):
+                    raise TypeError(f"Rules.{table}: expected a set of class names, got {type(value).__name__}")
+                frozen = frozenset(value)
+            else:
+                if not isinstance(value, Mapping):
+                    raise TypeError(f"Rules.{table}: expected a mapping of class to entry, got {type(value).__name__}")
+                frozen = MappingProxyType(dict(value))
             object.__setattr__(self, table, frozen)
+
+    def __hash__(self):
+        # the generated one fails on the read-only mappings
+        return hash(tuple(
+            frozenset(value.items()) if isinstance(value, Mapping) else value
+            for value in (getattr(self, table) for table in _TABLE_SHAPES)
+        ))
 
     def __repr__(self):
         return f"Rules(<{self.entry_count()} entries>)"
+
+    def _claimed(self, table: str, listed) -> list:
+        """Errors for the classes of ``listed`` that are new to ``table`` but already have a meaning elsewhere."""
+        current = getattr(self, table)
+        errors = []
+        for cls in listed:
+            if not isinstance(cls, str) or not cls or cls in current:
+                continue  # not a class name (reported by the form check) or the same class again
+            elsewhere = [other for other in _TABLE_SHAPES if other != table and cls in getattr(self, other)]
+            if cls in BUILT_IN_CLASSES:
+                elsewhere.append("the code of graphwalk")
+            if elsewhere:
+                errors.append(
+                    f"{table}[{_show(cls)}]: already used in {', '.join(elsewhere)} "
+                    "(rules add classes, they do not give known ones another meaning)"
+                )
+        return errors
 
     def entry_count(self) -> int:
         """The number of classes in all tables (a class in two tables counts twice)."""
@@ -735,14 +816,20 @@ class Rules:
         than it has (adding is not overriding) are errors; the same entry again is fine. All errors
         are collected into one ``RulesError``. ``self`` is not changed.
         """
+        try:
+            return self._extend(data)
+        except RecursionError:
+            raise RulesError(["the data is nested too deeply"]) from None
+
+    def _extend(self, data) -> "Rules":
         if not isinstance(data, Mapping):
             raise RulesError([f"expected an object with the rule tables as keys, got {_describe(data)}"])
         errors, merged = [], {}
         for key in data:
             if key not in _TABLE_SHAPES:
                 close = difflib.get_close_matches(str(key), _TABLE_SHAPES, n=1)
-                hint = f"did you mean {close[0]!r}?" if close else f"known: {', '.join(_TABLE_SHAPES)}"
-                errors.append(f"unknown table {key!r} ({hint})")
+                hint = f"did you mean {_show(close[0])}?" if close else f"known: {', '.join(_TABLE_SHAPES)}"
+                errors.append(f"unknown table {_show(key)} ({hint})")
         for table, entry in _TABLE_SHAPES.items():
             if table not in data:
                 continue
@@ -756,10 +843,13 @@ class Rules:
             for cls, new in parsed.items():
                 if cls in current and current[cls] != new:
                     errors.append(
-                        f"{table}[{cls!r}]: already {current[cls]!r}, not {new!r} "
+                        f"{table}[{_show(cls)}]: already {_show(current[cls])}, not {_show(new)} "
                         "(rules add classes, they do not change known ones)"
                     )
             merged[table] = {**current, **parsed}
+        for table in _TABLE_SHAPES:
+            if table in data and isinstance(data[table], (list, tuple, set, frozenset, Mapping)):
+                errors.extend(self._claimed(table, data[table]))
         if errors:
             raise RulesError(errors)
         return dataclasses.replace(self, **merged)
@@ -819,7 +909,7 @@ def load_rules(path) -> Rules:
         data = json.loads(text, object_pairs_hook=pairs)
     except (ValueError, RecursionError) as exc:
         raise RulesError([f"not valid JSON: {exc}"], path) from None
-    errors = [f"key {key!r} appears twice in one object (the later one would win)" for key in repeated]
+    errors = [f"key {_show(key)} appears twice in one object (the later one would win)" for key in repeated]
     rules = None
     try:
         rules = DEFAULT_RULES.extend(data)
@@ -2119,18 +2209,18 @@ USAGE = "usage: python3 graphwalk.py <image.png | prompt.json> [--trace] [--rule
 
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    trace, rules_path, paths = False, None, []
+    trace, rules_path, rules_given, paths = False, None, 0, []
     while args:
         arg = args.pop(0)
         if arg == "--trace":
             trace = True
         elif arg == "--rules" and args:
-            rules_path = args.pop(0)
+            rules_path, rules_given = args.pop(0), rules_given + 1
         elif arg.startswith("--rules="):
-            rules_path = arg[len("--rules=") :]
+            rules_path, rules_given = arg[len("--rules=") :], rules_given + 1
         else:
             paths.append(arg)
-    if len(paths) != 1 or paths[0].startswith("-") or rules_path == "":
+    if len(paths) != 1 or paths[0].startswith("-") or rules_path == "" or rules_given > 1:
         print(USAGE, file=sys.stderr)
         return 2
     rules = None

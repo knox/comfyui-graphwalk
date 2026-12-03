@@ -215,6 +215,56 @@ class EveryTable(unittest.TestCase):
         self.check(g, "steps", ext, None, 30)
 
 
+class ReachedThroughOtherPaths(unittest.TestCase):
+    """Rules read where a walk goes on from another rule (a fallback to a module table shows here)."""
+
+    def test_a_latent_class_known_by_rules_starts_the_first_pass(self):
+        # empty latent (4) -> pass 1 (9, seed 1) -> upscale -> pass 2 (11, seed 2); the start has no Empty...Latent name
+        g = basic_graph(seed=1)
+        g["4"] = node("MyLatent", width=512, height=768)
+        g["10"] = node("LatentUpscaleBy", samples=ref(9), upscale_method="bilinear", scale_by=1.5)
+        g["11"] = ksampler(ref(10), seed=2, denoise=0.5)
+        g = with_output(g, sampler="11")
+        ext = {"latent_size_classes": ["MyLatent"]}
+        self.assertEqual(get(g, "seed"), 2)  # no start found: the sampler nearest the output
+        self.assertEqual(get(g, "seed", ext), 1)
+
+    def test_a_latent_class_known_by_rules_ends_the_way_back_of_the_picture(self):
+        # the way back goes on through a node that has a latent input, unless rules say it is where it starts
+        g = basic_graph(seed=1)
+        g["5"] = ksampler(ref(4), seed=99)
+        g["6"] = node("MyLatent", width=512, height=768, latent=ref(5))
+        g["9"]["inputs"]["latent_image"] = ref(6)
+        g = with_output(g)
+        ext = {"latent_size_classes": ["MyLatent"]}
+        self.assertEqual(get(g, "seed"), 99)
+        self.assertEqual(get(g, "seed", ext), 1)
+
+    def test_a_latent_class_known_by_rules_is_the_size_source_without_a_size(self):
+        # a size source stops the walk even where it has no width and height (the size stays empty)
+        g = basic_graph()
+        g["6"] = node("MyLatent", latent=ref(4))
+        g["9"]["inputs"]["latent_image"] = ref(6)
+        self.assertEqual((get(g, "width"), get(g, "height")), (512, 768))
+        ext = {"latent_size_classes": ["MyLatent"]}
+        self.assertEqual((get(g, "width", ext), get(g, "height", ext)), (None, None))
+
+    def test_clip_skip_through_an_encoder_known_by_rules(self):
+        g = basic_graph()
+        g["5"] = node("CLIPSetLastLayer", clip=ref(1, 1), stop_at_clip_layer=-2)
+        g["2"] = node("MyEncode", text_a="hello", clip=ref(5))
+        ext = {"text_encoders": {"MyEncode": ["text_a"]}}
+        self.assertIsNone(get(g, "clip_skip"))
+        self.assertEqual(get(g, "clip_skip", ext), 2)
+
+    def test_a_display_node_known_by_rules_gives_a_scalar_from_its_source(self):
+        g = basic_graph(steps=ref(5))
+        g["5"] = node("MyShow", anything=ref(6), int=5)  # the cached widget is stale
+        g["6"] = node("PrimitiveInt", value=30)
+        self.assertEqual(get(g, "steps"), 5)
+        self.assertEqual(get(g, "steps", {"show_passthrough": ["MyShow"]}), 30)
+
+
 class Passing(unittest.TestCase):
     def test_no_rules_and_the_default_rules_are_the_same(self):
         g = with_output(basic_graph())
@@ -251,8 +301,10 @@ class Passing(unittest.TestCase):
 
     def test_rules_made_by_hand_are_used_as_given(self):
         # no class known at all: nothing is a sampler, a text encoder or a loader by class
-        empty = Rules(**{field.name: ({} if field.name not in ("sampler_classes",) else frozenset())
-                         for field in dataclasses.fields(Rules)})
+        sets = {"sampler_classes", "preview_classes", "cond_passthrough", "cond_combine", "cond_blank",
+                "clip_passthrough", "latent_size_classes", "sampler_noise_device", "sigmas_passthrough",
+                "sigmas_resizers", "show_passthrough"}
+        empty = Rules(**{field.name: (frozenset() if field.name in sets else {}) for field in dataclasses.fields(Rules)})
         info = graphwalk.extract_from_prompt(basic_graph(), empty)
         self.assertIsNotNone(info)  # the signature still finds the KSampler
         self.assertEqual(info["positive"], "")  # CLIPTextEncode is no text encoder without a rule
@@ -305,6 +357,13 @@ class CommandLine(unittest.TestCase):
         self.assertIn("2 errors", err)
         self.assertIn("did you mean 'text_passthrough'", err)
         self.assertIn("cond_blank", err)
+
+    def test_rules_twice_is_a_usage_error(self):
+        rules = self.write("rules.json", "{}")
+        for args in ((self.graph, "--rules", rules, "--rules", rules), (self.graph, "--rules", rules, f"--rules={rules}")):
+            code, out, err = self.run_cli(*args)
+            self.assertEqual((code, out), (2, ""), args)
+            self.assertIn("--rules FILE", err)
 
     def test_rules_without_a_file_is_a_usage_error(self):
         for args in ((self.graph, "--rules"), (self.graph, "--rules="), ("--rules",)):
