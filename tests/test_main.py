@@ -8,6 +8,7 @@ without it. Run inside an IIB checkout / container, e.g.
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -446,6 +447,116 @@ class Fallback(AdapterCase):
     def test_real_builtin_parser_does_not_raise(self):
         result = self.parse(self.png(self.no_sampler_graph()))
         self.assertIsInstance(result, ImageGenerationInfo)
+
+
+class RulesFile(AdapterCase):
+    """``IIB_COMFYUI_PARSER_RULES``: read once when the plugin loads; whatever it holds, parsing goes on."""
+
+    ENV = "IIB_COMFYUI_PARSER_RULES"
+
+    def prompter_graph(self):
+        # The positive text comes through a node of our own: known only with a rule for it.
+        g = basic_graph()
+        g["5"] = node("MyPrompter", prompt=POSITIVE)
+        g["2"]["inputs"]["text"] = ref(5)
+        return g
+
+    def load(self, **env):
+        """A fresh copy of the adapter as IIB loads it, under this environment; returns it and the log calls."""
+        spec = importlib.util.spec_from_file_location("graphwalk_adapter_rules_test", HERE.parent / "main.py")
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch.dict("os.environ", env), \
+                mock.patch.object(adapter.logger, "info") as info, \
+                mock.patch.object(adapter.logger, "warning") as warn:
+            if not env:
+                os.environ.pop(self.ENV, None)
+            spec.loader.exec_module(module)
+        return module, info, warn
+
+    def rules_file(self, text, name="rules.json"):
+        path = self.dir / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def parse_with(self, module, graph):
+        plugin = module.Main()
+        path = self.png(graph)
+        with Image.open(path) as img:
+            return plugin.parse(img, str(path))
+
+    def test_without_the_variable_the_defaults_apply_silently(self):
+        module, info, warn = self.load()
+        self.assertIs(module._rules, adapter._core.DEFAULT_RULES)
+        info.assert_not_called()
+        warn.assert_not_called()
+        self.assertEqual(self.parse_with(module, self.prompter_graph()).params.pos_prompt, [])
+
+    def test_empty_variable_is_the_same_as_missing(self):
+        module, info, warn = self.load(**{self.ENV: "  "})
+        self.assertIs(module._rules, adapter._core.DEFAULT_RULES)
+        info.assert_not_called()
+        warn.assert_not_called()
+
+    def test_valid_file_adds_its_classes_and_says_so(self):
+        path = self.rules_file(json.dumps({"text_passthrough": {"MyPrompter": "prompt"},
+                                           "save_classes": {"MySaver": "images"}}))
+        module, info, warn = self.load(**{self.ENV: str(path)})
+        warn.assert_not_called()
+        info.assert_called_once()
+        line = info.call_args.args[0] % info.call_args.args[1:]
+        self.assertEqual(line, f"ComfyUI Graph-Walk: rules from {path} (2 entries added to the defaults)")
+        result = self.parse_with(module, self.prompter_graph())
+        self.assertEqual(result.params.pos_prompt, [POSITIVE])
+        self.assertIn(POSITIVE, result.raw_info)
+
+    def test_broken_file_warns_with_every_error_and_the_defaults_apply(self):
+        path = self.rules_file(json.dumps({"text_passtrough": {"MyPrompter": "prompt"},
+                                           "save_classes": {"MySaver": 3}}))
+        module, info, warn = self.load(**{self.ENV: str(path)})
+        info.assert_not_called()
+        warn.assert_called_once()
+        message = warn.call_args.args[0] % warn.call_args.args[1:]
+        self.assertIn(self.ENV, message)
+        self.assertIn(str(path), message)
+        self.assertIn("2 errors", message)
+        self.assertIn("text_passtrough", message)
+        self.assertIn("save_classes", message)
+        self.assertIs(module._rules, adapter._core.DEFAULT_RULES)
+        result = self.parse_with(module, basic_graph())
+        self.assertEqual(result.params.pos_prompt, [POSITIVE])
+        self.assertEqual(self.parse_with(module, self.prompter_graph()).params.pos_prompt, [])
+
+    def test_file_that_is_not_json_warns_and_the_defaults_apply(self):
+        path = self.rules_file("{not json")
+        module, info, warn = self.load(**{self.ENV: str(path)})
+        info.assert_not_called()
+        warn.assert_called_once()
+        self.assertIn("not valid JSON", warn.call_args.args[0] % warn.call_args.args[1:])
+        self.assertEqual(self.parse_with(module, basic_graph()).params.pos_prompt, [POSITIVE])
+
+    def test_missing_file_warns_and_the_defaults_apply(self):
+        path = self.dir / "nowhere.json"
+        module, info, warn = self.load(**{self.ENV: str(path)})
+        info.assert_not_called()
+        warn.assert_called_once()
+        message = warn.call_args.args[0] % warn.call_args.args[1:]
+        self.assertIn(self.ENV, message)
+        self.assertIn(str(path), message)
+        self.assertIs(module._rules, adapter._core.DEFAULT_RULES)
+        result = self.parse_with(module, basic_graph())
+        self.assertEqual(result.params.pos_prompt, [POSITIVE])
+
+    def test_a_directory_instead_of_a_file_is_a_warning_too(self):
+        module, info, warn = self.load(**{self.ENV: str(self.dir)})
+        warn.assert_called_once()
+        self.assertEqual(self.parse_with(module, basic_graph()).params.pos_prompt, [POSITIVE])
+
+    def test_the_log_never_carries_prompt_text(self):
+        path = self.rules_file(json.dumps({"text_passthrough": {"MyPrompter": "prompt"}}))
+        module, info, warn = self.load(**{self.ENV: str(path)})
+        self.parse_with(module, self.prompter_graph())
+        calls = info.call_args_list + warn.call_args_list
+        self.assertNotIn(POSITIVE, json.dumps([str(c) for c in calls]))
 
 
 class WebpExif(AdapterCase):
