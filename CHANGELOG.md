@@ -4,6 +4,56 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are in
 `graphwalk.__version__`.
 
+## [2.1.0] - 2026-12-03
+
+The public interface only grows: `rules` is an optional argument and the new names are
+added to `__all__`. The output is unchanged except for two nodes, see Removed.
+
+### Added
+
+- Node classes of your own as data: the `Rules` object (one field per class table, named
+  as the table in lower case, immutable) and `DEFAULT_RULES`, the built-in classes.
+  `extract_from_prompt(prompt, rules=None)` and `trace_from_prompt(prompt, rules=None)`
+  take the rules the walk uses.
+- `DEFAULT_RULES.extend(data)` adds classes to a `Rules` and returns new ones. Adding is
+  not overriding: a class that is already known with another meaning is an error. The key
+  and field lists (`TEXT_KEYS`, `IMAGE_INPUTS`, …) apply to every node and stay constants.
+- `load_rules(path)` reads a JSON rules file (the keys are the 24 table names) and
+  extends the defaults with it. The whole file is checked first; a wrong entry (unknown
+  table, wrong form, a `Switch` with fields its kind does not use, a conflict with a
+  default) raises one `RulesError` that lists every problem, and nothing of the file
+  applies.
+- `python3 graphwalk.py <image.png | prompt.json> --rules FILE`.
+- IIB adapter: the variable `IIB_COMFYUI_PARSER_RULES` names a rules file. A missing
+  variable means the default rules; an unreadable or invalid file is logged as a warning
+  and the default rules apply, so parsing goes on.
+- `tools/compare_versions.py --rules FILE` for the new version (for the old one too, if it
+  has `load_rules`).
+
+### Changed
+
+- `tools/supported_nodes.py` reads `DEFAULT_RULES` and reports a `Rules` field that the
+  README does not list.
+- The walker reads its classes from `Rules`; the tables in `graphwalk.py` stay as the
+  readable definition of the defaults.
+
+### Removed
+
+- `LLMPromptEnhancer` and `SaveImageNaming` are no longer built-in classes. Both are
+  nodes that were never published; without a rule, the text is no longer read through
+  `LLMPromptEnhancer` (its `prompt` input is not a generic text key), and
+  `SaveImageNaming` as output node is only found where the generic rule for an `images`
+  input that nothing else uses catches it. If you use such nodes, add them in a rules file:
+
+  ```json
+  {
+    "text_passthrough": {"LLMPromptEnhancer": "prompt"},
+    "save_classes": {"SaveImageNaming": "images"}
+  }
+  ```
+
+  and set `IIB_COMFYUI_PARSER_RULES` to its path (see [Install](README.md#install)).
+
 ## [2.0.0] - 2026-11-22
 
 The public interface of `graphwalk.py` (`extract_from_prompt`, `format_a1111` and the
