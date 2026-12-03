@@ -14,6 +14,11 @@ Usage (Pillow required):
 
     git show main:graphwalk.py > /tmp/graphwalk_old.py
     python3 -I tools/compare_versions.py /tmp/graphwalk_old.py graphwalk.py /path/to/images
+    python3 -I tools/compare_versions.py --rules rules.json /tmp/graphwalk_old.py graphwalk.py /path/to/images
+
+``--rules FILE`` is a JSON rules file (see ``load_rules`` in ``graphwalk.py``) for the new
+version; the old version gets it too when it has ``load_rules`` (2.1.0 on), else it runs
+with its built-in tables. A file the new version cannot use ends the run (exit 2).
 
 Fields compared: the keys of ``extract_from_prompt`` (``positive``, ``negative``,
 ``seed``, ``steps``, ``cfg``, ``sampler_name``, ``scheduler``, ``model_name``,
@@ -27,6 +32,7 @@ Exit status 0 when no image differs, 1 otherwise.
 SPDX-License-Identifier: MIT
 """
 
+import argparse
 import importlib.util
 import json
 import sys
@@ -68,10 +74,15 @@ def read_prompt(path: Path):
     return data if isinstance(data, dict) else None
 
 
-def run(module, prompt):
-    """(info, a1111) or the string 'raises'."""
+def load_rules(module, path):
+    """The rules in ``path`` as ``module`` reads them, or None for a module that has no ``load_rules``."""
+    return module.load_rules(path) if hasattr(module, "load_rules") else None
+
+
+def run(module, prompt, rules=None):
+    """(info, a1111) or the string 'raises'. ``rules``: a ``Rules`` object of ``module`` (None: its defaults)."""
     try:
-        info = module.extract_from_prompt(prompt)
+        info = module.extract_from_prompt(prompt) if rules is None else module.extract_from_prompt(prompt, rules)
         return info, (module.format_a1111(info) if info else None)
     except Exception:  # noqa: BLE001
         return "raises", None
@@ -92,11 +103,27 @@ def differing_fields(old, new):
 
 
 def main(argv):
-    if len(argv) != 4:
-        print(__doc__)
-        return 2
-    old_mod, new_mod = load(argv[1], "gw_old"), load(argv[2], "gw_new")
-    root = Path(argv[3])
+    parser = argparse.ArgumentParser(description="Compare two versions of graphwalk.py on a folder of images.")
+    parser.add_argument("old", help="graphwalk.py of the old version")
+    parser.add_argument("new", help="graphwalk.py of the new version")
+    parser.add_argument("folder", type=Path, help="folder of images (searched recursively)")
+    parser.add_argument("--rules", metavar="FILE", help="JSON rules file for the new version (and the old, if it can)")
+    args = parser.parse_args(argv[1:])
+    old_mod, new_mod = load(args.old, "gw_old"), load(args.new, "gw_new")
+    old_rules = new_rules = None
+    if args.rules:
+        if not hasattr(new_mod, "load_rules"):
+            print(f"{args.new} has no load_rules: --rules cannot apply", file=sys.stderr)
+            return 2
+        try:
+            new_rules = load_rules(new_mod, args.rules)
+            old_rules = load_rules(old_mod, args.rules)
+        except (OSError, ValueError) as exc:  # RulesError is a ValueError
+            print(f"cannot use {args.rules}: {exc}", file=sys.stderr)
+            return 2
+        if old_rules is None:
+            print("note: the old version has no load_rules and runs with its built-in tables", file=sys.stderr)
+    root = args.folder
     counts = {"images": 0, "no_prompt": 0, "no_sampler": 0, "same": 0, "different": 0, "error": 0}
     by_field = {}
     for path in sorted(p for p in root.rglob("*") if p.suffix.lower() in EXTENSIONS and p.is_file()):
@@ -109,7 +136,7 @@ def main(argv):
         if prompt is None:
             counts["no_prompt"] += 1
             continue
-        old, new = run(old_mod, prompt), run(new_mod, prompt)
+        old, new = run(old_mod, prompt, old_rules), run(new_mod, prompt, new_rules)
         if old[0] is None and new[0] is None:
             counts["no_sampler"] += 1
             continue
