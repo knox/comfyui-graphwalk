@@ -21,6 +21,7 @@ Copyright (c) 2026 Mikolas Bingemer
 import importlib.util
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -103,6 +104,45 @@ def _load_core():
 _core = _load_core()
 extract_from_prompt = _core.extract_from_prompt
 format_a1111 = _core.format_a1111
+
+
+# ---------------------------------------------------------------------------
+# Rules: node classes of your own, from a file
+# ---------------------------------------------------------------------------
+
+RULES_ENV = "IIB_COMFYUI_PARSER_RULES"
+
+
+def _rules_from_env(environ=None):
+    """
+    The rules the walk uses: ``DEFAULT_RULES``, extended by the JSON file named in
+    ``IIB_COMFYUI_PARSER_RULES``. A missing or empty variable means the defaults,
+    silently. A file that cannot be read or is not valid (all of it is checked;
+    nothing of a broken file applies) is a warning with the reason, and the defaults
+    apply: loading the rules must never keep the plugin from parsing.
+    """
+    path = (os.environ if environ is None else environ).get(RULES_ENV, "").strip()
+    if not path:
+        return _core.DEFAULT_RULES
+    try:
+        rules = _core.load_rules(path)
+    except (_core.RulesError, OSError) as e:
+        logger.warning("ComfyUI Graph-Walk: rules file ignored, using the default rules (%s): %s", RULES_ENV, e)
+        return _core.DEFAULT_RULES
+    except Exception as e:  # noqa: BLE001 - whatever else: never keep the plugin from loading
+        logger.warning(
+            "ComfyUI Graph-Walk: rules file %s ignored, using the default rules (%s: %.200s)",
+            path, type(e).__name__, e,
+        )
+        return _core.DEFAULT_RULES
+    logger.info(
+        "ComfyUI Graph-Walk: rules from %s (%d entries added to the defaults)",
+        path, rules.entry_count() - _core.DEFAULT_RULES.entry_count(),
+    )
+    return rules
+
+
+_rules = _rules_from_env()
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +305,7 @@ class Main:
         width, height = img.size
         try:
             prompt = _get_prompt_dict(img)
-            info = extract_from_prompt(prompt) if prompt else None
+            info = extract_from_prompt(prompt, _rules) if prompt else None
             if not info:
                 logger.info("ComfyUI Graph-Walk: no known sampler in %s, using IIB's ComfyUI parser", file_path)
                 return self._fallback(img, file_path, width, height)
