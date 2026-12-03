@@ -39,13 +39,18 @@ SPDX-License-Identifier: MIT
 Copyright (c) 2026 Mikolas Bingemer
 """
 
+import dataclasses
+import difflib
 import json
 import re
 import struct
 import sys
 import zlib
+from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import NamedTuple
 
 __version__ = "2.0.0"
@@ -59,6 +64,10 @@ __all__ = [
     "model_basename",
     "trace_from_prompt",
     "image_saver_resources",
+    "Rules",
+    "DEFAULT_RULES",
+    "RulesError",
+    "load_rules",
 ]
 
 # ---------------------------------------------------------------------------
@@ -481,6 +490,343 @@ _LORA_EXTENSIONS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin")
 LM_LOADER = "Lora Loader (LoraManager)"
 LM_TEXT_LOADER = "LoRA Text Loader (LoraManager)"
 LM_STACKER = "Lora Stacker (LoraManager)"
+
+# ---------------------------------------------------------------------------
+# Rules as data
+# ---------------------------------------------------------------------------
+#
+# The class tables above are the defaults. The walker does not read them directly but a
+# ``Rules`` object, ``DEFAULT_RULES`` unless the caller passes another: ``DEFAULT_RULES.extend(data)``
+# (or ``load_rules(path)``) adds classes of the caller's own. Only the class tables can be extended.
+# The key and field lists (``TEXT_KEYS``, ``IMAGE_INPUTS``, the signatures, ...) apply to every node,
+# and ``LM_*`` have code behind them: they stay constants, as extending them would change how other
+# people's nodes are read.
+
+
+class RulesError(ValueError):
+    """
+    Rules that cannot be used. ``errors`` lists every problem found (the whole data is checked, not
+    up to the first), each naming the table and the class; ``source`` is the file, if the rules came
+    from one. Nothing of such data applies: the rules are all or nothing.
+    """
+
+    def __init__(self, errors, source=None):
+        self.errors = tuple(errors)
+        self.source = None if source is None else str(source)
+        where = f" in {self.source}" if self.source else ""
+        count = len(self.errors)
+        head = f"invalid rules{where} ({count} error{'' if count == 1 else 's'})"
+        super().__init__(head + "".join(f"\n  - {error}" for error in self.errors))
+
+
+_SWITCH_KINDS = {
+    # kind -> (fields it uses, fields that must be given)
+    "bool": ((), ()),
+    "soft": ((), ()),
+    "first": ((), ()),
+    "index": (("select", "prefixes"), ("select", "prefixes")),
+    "inversed": (("select", "input", "base"), ("select", "input")),
+}
+_GUIDER_FIELDS = Guider._fields
+
+
+def _describe(value) -> str:
+    return "null" if value is None else type(value).__name__
+
+
+def _name(value) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"expected a name (a non-empty string), got {value!r}")
+    return value
+
+
+def _optional_name(value):
+    return None if value is None else _name(value)
+
+
+def _sequence(value, item, what: str) -> tuple:
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError(f"expected a non-empty list of {what}, got {value!r}")
+    return tuple(item(element) for element in value)
+
+
+def _names(value) -> tuple:
+    return _sequence(value, _name, "names")
+
+
+def _slots(value) -> tuple:
+    return _sequence(value, _optional_name, "names (null for a slot that carries nothing)")
+
+
+def _choice(*options):
+    def check(value):
+        if value not in options:
+            raise ValueError(f"expected one of {', '.join(map(repr, options))}, got {value!r}")
+        return value
+
+    return check
+
+
+def _fields_of(value, allowed, what: str) -> dict:
+    """``value`` (an object, or the NamedTuple itself) as a dict, its keys checked against ``allowed``."""
+    if isinstance(value, tuple) and hasattr(value, "_asdict"):  # a Guider or a Switch: what it sets
+        defaults = value._field_defaults
+        value = {key: val for key, val in value._asdict().items() if key not in defaults or val != defaults[key]}
+    if not isinstance(value, Mapping):
+        raise ValueError(f"expected an object {what}, got {_describe(value)}")
+    unknown = [key for key in value if key not in allowed]
+    if unknown:
+        raise ValueError(f"unknown field {', '.join(map(repr, unknown))} (known: {', '.join(allowed)})")
+    return dict(value)
+
+
+def _guider(value) -> Guider:
+    given = _fields_of(value, _GUIDER_FIELDS, "with the input names positive, negative, cfg")
+    return Guider(**{key: _optional_name(given.get(key)) for key in _GUIDER_FIELDS})
+
+
+def _switch(value) -> Switch:
+    given = _fields_of(value, Switch._fields, "with the fields of Switch (kind, ...)")
+    if "kind" not in given:
+        raise ValueError("missing 'kind' (one of " + ", ".join(map(repr, _SWITCH_KINDS)) + ")")
+    kind = _choice(*_SWITCH_KINDS)(given["kind"])
+    used, required = _SWITCH_KINDS[kind]
+    problems = [f"kind {kind!r} does not use {key!r}" for key in given if key != "kind" and key not in used]
+    problems += [f"kind {kind!r} needs {key!r}" for key in required if key not in given]
+    if problems:
+        raise ValueError("; ".join(problems))
+    values = {}
+    for key in used:
+        if key not in given:
+            continue
+        if key == "prefixes":
+            values[key] = _names(given[key])
+        elif key == "base":
+            if isinstance(given[key], bool) or not isinstance(given[key], int):
+                raise ValueError(f"'base' expected a whole number, got {given[key]!r}")
+            values[key] = given[key]
+        else:
+            values[key] = _name(given[key])
+    return Switch(kind, **values)
+
+
+# How each table of ``Rules`` is written: None is a set of class names, else the check of one
+# entry of a table ``{class: entry}``. The keys are the field names of ``Rules``.
+_TABLE_SHAPES = {
+    "sampler_classes": None,
+    "custom_samplers": _choice("custom", "advanced"),
+    "save_classes": _name,
+    "preview_classes": None,
+    "cond_passthrough": None,
+    "text_encoders": _names,
+    "cond_combine": None,
+    "cond_blank": None,
+    "model_loaders": _names,
+    "clip_sources": _name,
+    "clip_passthrough": None,
+    "latent_size_classes": None,
+    "guiders": _guider,
+    "noise_seeds": _optional_name,
+    "sampler_nodes": _optional_name,
+    "sampler_noise_device": None,
+    "schedulers": _optional_name,
+    "sigmas_passthrough": None,
+    "sigmas_resizers": None,
+    "show_passthrough": None,
+    "text_passthrough": _name,
+    "output_widgets": _slots,
+    "value_passthrough": _name,
+    "switches": _switch,
+}
+
+
+def _parse_table(table: str, value, errors: list):
+    """
+    One table of rule data as a frozenset (class names) or a dict (class -> entry), holding what is
+    valid of it (``errors`` gets the rest); None when the table has the wrong form altogether.
+    """
+    entry = _TABLE_SHAPES[table]
+    if entry is None:
+        if not isinstance(value, (list, tuple, set, frozenset)):
+            errors.append(f"{table}: expected a list of class names, got {_describe(value)}")
+            return None
+        good = frozenset(item for item in value if isinstance(item, str) and item)
+        errors.extend(
+            f"{table}: {item!r} is not a class name (a non-empty string)"
+            for item in value
+            if not isinstance(item, str) or not item
+        )
+        return good
+    if not isinstance(value, Mapping):
+        errors.append(f"{table}: expected an object {{class: ...}}, got {_describe(value)}")
+        return None
+    parsed = {}
+    for cls, raw in value.items():
+        if not isinstance(cls, str) or not cls:
+            errors.append(f"{table}: {cls!r} is not a class name (a non-empty string)")
+            continue
+        try:
+            parsed[cls] = entry(raw)
+        except ValueError as exc:
+            errors.append(f"{table}[{cls!r}]: {exc}")
+    return parsed
+
+
+@dataclass(frozen=True, repr=False)
+class Rules:
+    """
+    The class tables the walker reads, one field per table (the name of the table in lower case,
+    ``TEXT_PASSTHROUGH`` -> ``text_passthrough``) and immutable (``frozenset``, read-only mappings),
+    so the shared ``DEFAULT_RULES`` cannot be changed by accident. ``extend`` makes new ones.
+    """
+
+    sampler_classes: frozenset
+    custom_samplers: Mapping
+    save_classes: Mapping
+    preview_classes: frozenset
+    cond_passthrough: frozenset
+    text_encoders: Mapping
+    cond_combine: frozenset
+    cond_blank: frozenset
+    model_loaders: Mapping
+    clip_sources: Mapping
+    clip_passthrough: frozenset
+    latent_size_classes: frozenset
+    guiders: Mapping
+    noise_seeds: Mapping
+    sampler_nodes: Mapping
+    sampler_noise_device: frozenset
+    schedulers: Mapping
+    sigmas_passthrough: frozenset
+    sigmas_resizers: frozenset
+    show_passthrough: frozenset
+    text_passthrough: Mapping
+    output_widgets: Mapping
+    value_passthrough: Mapping
+    switches: Mapping
+
+    def __post_init__(self):
+        for table, entry in _TABLE_SHAPES.items():
+            value = getattr(self, table)
+            frozen = frozenset(value) if entry is None else MappingProxyType(dict(value))
+            object.__setattr__(self, table, frozen)
+
+    def __repr__(self):
+        return f"Rules(<{self.entry_count()} entries>)"
+
+    def entry_count(self) -> int:
+        """The number of classes in all tables (a class in two tables counts twice)."""
+        return sum(len(getattr(self, table)) for table in _TABLE_SHAPES)
+
+    def extend(self, data) -> "Rules":
+        """
+        New ``Rules``: these plus the classes in ``data``, an object (a parsed JSON file) with the
+        names of the tables as keys. A set table is a list of class names (``"cond_blank": ["MyZeroOut"]``);
+        every other table maps a class to its entry: a name (``"text_passthrough": {"MyNode": "prompt"}``),
+        a list of names (``text_encoders``, ``model_loaders``), a list with ``null`` for slots that carry
+        nothing (``output_widgets``), ``null`` or a name (``noise_seeds``, ``sampler_nodes``,
+        ``schedulers``), an object ``{"positive", "negative", "cfg"}`` (``guiders``) or the fields of
+        ``Switch`` with ``kind`` (``switches``).
+
+        The whole of ``data`` is checked before anything applies. Unknown keys (a typo such as
+        ``text_passtrough``), wrong forms and entries that give a class of these rules another meaning
+        than it has (adding is not overriding) are errors; the same entry again is fine. All errors
+        are collected into one ``RulesError``. ``self`` is not changed.
+        """
+        if not isinstance(data, Mapping):
+            raise RulesError([f"expected an object with the rule tables as keys, got {_describe(data)}"])
+        errors, merged = [], {}
+        for key in data:
+            if key not in _TABLE_SHAPES:
+                close = difflib.get_close_matches(str(key), _TABLE_SHAPES, n=1)
+                hint = f"did you mean {close[0]!r}?" if close else f"known: {', '.join(_TABLE_SHAPES)}"
+                errors.append(f"unknown table {key!r} ({hint})")
+        for table, entry in _TABLE_SHAPES.items():
+            if table not in data:
+                continue
+            parsed = _parse_table(table, data[table], errors)
+            if parsed is None:
+                continue
+            current = getattr(self, table)
+            if entry is None:
+                merged[table] = current | parsed
+                continue
+            for cls, new in parsed.items():
+                if cls in current and current[cls] != new:
+                    errors.append(
+                        f"{table}[{cls!r}]: already {current[cls]!r}, not {new!r} "
+                        "(rules add classes, they do not change known ones)"
+                    )
+            merged[table] = {**current, **parsed}
+        if errors:
+            raise RulesError(errors)
+        return dataclasses.replace(self, **merged)
+
+
+DEFAULT_RULES = Rules(
+    sampler_classes=SAMPLER_CLASSES,
+    custom_samplers=CUSTOM_SAMPLERS,
+    save_classes=SAVE_CLASSES,
+    preview_classes=PREVIEW_CLASSES,
+    cond_passthrough=COND_PASSTHROUGH,
+    text_encoders=TEXT_ENCODERS,
+    cond_combine=COND_COMBINE,
+    cond_blank=COND_BLANK,
+    model_loaders=MODEL_LOADERS,
+    clip_sources=CLIP_SOURCES,
+    clip_passthrough=CLIP_PASSTHROUGH,
+    latent_size_classes=LATENT_SIZE_CLASSES,
+    guiders=GUIDERS,
+    noise_seeds=NOISE_SEEDS,
+    sampler_nodes=SAMPLER_NODES,
+    sampler_noise_device=SAMPLER_NOISE_DEVICE,
+    schedulers=SCHEDULERS,
+    sigmas_passthrough=SIGMAS_PASSTHROUGH,
+    sigmas_resizers=SIGMAS_RESIZERS,
+    show_passthrough=SHOW_PASSTHROUGH,
+    text_passthrough=TEXT_PASSTHROUGH,
+    output_widgets=OUTPUT_WIDGETS,
+    value_passthrough=VALUE_PASSTHROUGH,
+    switches=SWITCHES,
+)
+
+
+def load_rules(path) -> Rules:
+    """
+    ``DEFAULT_RULES`` extended by the rules in the JSON file ``path`` (see ``Rules.extend`` for its
+    form: an object whose keys are the names of the tables). An unreadable file raises ``OSError``;
+    anything wrong with its content (not JSON, not an object, a key twice, an unknown table, a wrong
+    entry) raises one ``RulesError`` listing all of it. The caller decides what a failure means.
+    """
+    with open(path, encoding="utf-8-sig") as fh:
+        try:
+            text = fh.read()
+        except ValueError as exc:  # not UTF-8
+            raise RulesError([f"not valid UTF-8 text: {exc}"], path) from None
+    repeated = []
+
+    def pairs(items):
+        out = {}
+        for key, value in items:
+            if key in out:
+                repeated.append(key)
+            out[key] = value
+        return out
+
+    try:
+        data = json.loads(text, object_pairs_hook=pairs)
+    except (ValueError, RecursionError) as exc:
+        raise RulesError([f"not valid JSON: {exc}"], path) from None
+    errors = [f"key {key!r} appears twice in one object (the later one would win)" for key in repeated]
+    rules = None
+    try:
+        rules = DEFAULT_RULES.extend(data)
+    except RulesError as exc:
+        errors.extend(exc.errors)
+    if errors:
+        raise RulesError(errors, path)
+    return rules
+
 
 # ---------------------------------------------------------------------------
 # Small helpers
