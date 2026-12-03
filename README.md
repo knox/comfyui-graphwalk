@@ -772,4 +772,4 @@ python3 tools/compare_versions.py /tmp/graphwalk_old.py graphwalk.py /path/to/im
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Mikolas Bingemer.
+MIT — see [LICENSE](LICENSE). Copyright (c) 2026 knox.

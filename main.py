@@ -15,7 +15,7 @@ this runs before the built-in parser and transparently supersedes it. See README
 for behaviour, supported nodes and install steps.
 
 SPDX-License-Identifier: MIT
-Copyright (c) 2026 Mikolas Bingemer
+Copyright (c) 2026 knox
 """
 
 import importlib.util

@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are in
 `graphwalk.__version__`.
 
+## [2.1.1] - 2026-12-03
+
+Documentation only. The comments and docstrings of `graphwalk.py` no longer refer to files
+that exist in one repository only (`main.py`, `README.md`, a test file), so that the file
+reads the same wherever it is copied to. `format_a1111(info, resources=None)` is now shown
+with its `resources` argument in the module docstring. No change to the code.
+
+The copyright holder in `LICENSE`, `README.md`, `graphwalk.py` and `main.py` is now "knox", the name of the repository owner.
+
 ## [2.1.0] - 2026-12-03
 
 The public interface only grows: `rules` is an optional argument and the new names are

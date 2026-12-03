@@ -9,11 +9,11 @@ LoRA-loader / conditioning / switch chains, and formats them as an A1111-style
 ``parameters`` string. KSampler-like samplers and SamplerCustom(Advanced) are read.
 
 Standard library only, no IIB or PIL: the caller reads the ``prompt`` chunk from
-the image and passes the parsed dict. The IIB plugin (``main.py``) is a thin
-adapter around this module. Public interface:
+the image and passes the parsed dict. The IIB adapter is a thin layer around this
+module. Public interface:
 
 - ``extract_from_prompt(prompt: dict, rules: Rules | None = None) -> dict | None``
-- ``format_a1111(info: dict) -> str``
+- ``format_a1111(info: dict, resources: dict | None = None) -> str``
 - ``DEFAULT_RULES``, ``Rules.extend(data)``, ``load_rules(path)``, ``RulesError``: the node classes
   the walk knows as data. The defaults are in this file; the caller can add classes of its own
   (see "Rules as data" below).
@@ -37,10 +37,10 @@ sampler: any edge can be resolved.
 Principle: better empty than wrong. Where a rule is not known, the value stays
 unresolved instead of being guessed.
 
-See README.md for behaviour and supported nodes.
+The node classes the walk knows are the tables below (``DEFAULT_RULES``).
 
 SPDX-License-Identifier: MIT
-Copyright (c) 2026 Mikolas Bingemer
+Copyright (c) 2026 knox
 """
 
 import dataclasses
@@ -58,7 +58,7 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import NamedTuple
 
-__version__ = "2.1.0"
+__version__ = "2.1.1"
 
 __all__ = [
     "extract_from_prompt",
@@ -496,7 +496,7 @@ LM_STACKER = "Lora Stacker (LoraManager)"
 
 # Classes the code of the walker treats by name, whatever the tables say (``Walker._next``,
 # ``_text_of``, ``_node_loras``, ``_stack_loras``). Rules cannot add them to a table: that would
-# change how they are read. ``tests/test_rule_data.py`` checks the list against the source.
+# change how they are read. A unit test checks the list against the source.
 BUILT_IN_CLASSES = frozenset(
     {
         "Reroute",
