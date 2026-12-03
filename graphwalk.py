@@ -12,21 +12,25 @@ Standard library only, no IIB or PIL: the caller reads the ``prompt`` chunk from
 the image and passes the parsed dict. The IIB plugin (``main.py``) is a thin
 adapter around this module. Public interface:
 
-- ``extract_from_prompt(prompt: dict) -> dict | None``
+- ``extract_from_prompt(prompt: dict, rules: Rules | None = None) -> dict | None``
 - ``format_a1111(info: dict) -> str``
+- ``DEFAULT_RULES``, ``Rules.extend(data)``, ``load_rules(path)``, ``RulesError``: the node classes
+  the walk knows as data. The defaults are in this file; the caller can add classes of its own
+  (see "Rules as data" below).
 
 Command line (debugging, bug reports)::
 
-    python3 graphwalk.py <image.png | prompt.json> [--trace]
+    python3 graphwalk.py <image.png | prompt.json> [--trace] [--rules FILE]
 
-prints the A1111 result, or with ``--trace`` the path taken for every field.
+prints the A1111 result, or with ``--trace`` the path taken for every field; ``--rules`` adds the
+classes of a JSON rules file.
 
 How it is built: one walker (``Walker``) follows an edge ``[node_id, slot]``
 backwards through the nodes that merely pass a signal on, and stops at the first
 node that really is the source. What "passes a signal on" means is decided per
 signal type (CONDITIONING, MODEL, CLIP, LATENT, STRING, scalar, IMAGE and the custom
 sampler's GUIDER, SAMPLER, SIGMAS, NOISE) by ``Walker._next_*`` and the rule tables
-below. Consumers (``cond_text``, ``text``, ``scalar``, ``model_name``, ``loras``,
+below (read from a ``Rules`` object, ``Walker.rules``). Consumers (``cond_text``, ``text``, ``scalar``, ``model_name``, ``loras``,
 ``clip_skip``, ``latent_size``) read the source node they arrive at. The walker does not know the
 sampler: any edge can be resolved.
 
@@ -849,27 +853,27 @@ def _flag(val):
     return None if val is None or isinstance(val, (list, dict)) else _truthy(val)
 
 
-def _is_empty_latent(class_type: str) -> bool:
+def _is_empty_latent(class_type: str, rules: Rules) -> bool:
     """An empty-latent node: where a generation starts (by table, or named ``Empty…Latent…``)."""
-    return class_type in LATENT_SIZE_CLASSES or (class_type.startswith("Empty") and "Latent" in class_type)
+    return class_type in rules.latent_size_classes or (class_type.startswith("Empty") and "Latent" in class_type)
 
 
-def _is_size_source(class_type: str, inputs: dict) -> bool:
+def _is_size_source(class_type: str, inputs: dict, rules: Rules) -> bool:
     """An empty-latent node whose ``width`` / ``height`` are the image size."""
-    return class_type in LATENT_SIZE_CLASSES or (
-        _is_empty_latent(class_type) and "width" in inputs and "height" in inputs
+    return class_type in rules.latent_size_classes or (
+        _is_empty_latent(class_type, rules) and "width" in inputs and "height" in inputs
     )
 
 
-def _sampler_kind(class_type: str, inputs: dict):
+def _sampler_kind(class_type: str, inputs: dict, rules: Rules):
     """
     ``"ksampler"``, ``"custom"`` (SamplerCustom), ``"advanced"`` (SamplerCustomAdvanced) or
     None: by class where it is known, else by the inputs the node has.
     """
-    if class_type in SAMPLER_CLASSES:
+    if class_type in rules.sampler_classes:
         return "ksampler"
-    if class_type in CUSTOM_SAMPLERS:
-        return CUSTOM_SAMPLERS[class_type]
+    if class_type in rules.custom_samplers:
+        return rules.custom_samplers[class_type]
     keys = inputs.keys()
     if ADVANCED_SIGNATURE <= keys:
         return "advanced"
@@ -964,13 +968,15 @@ class Hop:
 
 class Walker:
     """
-    Resolves edges of one ComfyUI ``prompt`` graph. ``trace``, a list, collects the
-    path taken as text lines (class names and input names, the values read).
+    Resolves edges of one ComfyUI ``prompt`` graph by the class tables in ``rules`` (default:
+    ``DEFAULT_RULES``). ``trace``, a list, collects the path taken as text lines (class names and
+    input names, the values read).
     """
 
-    def __init__(self, prompt: dict, trace: list | None = None):
+    def __init__(self, prompt: dict, trace: list | None = None, rules: Rules | None = None):
         self.prompt = prompt
         self.trace = trace
+        self.rules = DEFAULT_RULES if rules is None else rules
         self._depth = 0
 
     # --- trace -------------------------------------------------------------
@@ -1042,14 +1048,14 @@ class Walker:
         """
         if hop.class_type == "Reroute":
             return self._edges(hop, "*")
-        if hop.class_type in SWITCHES:
-            return self._switch(hop, SWITCHES[hop.class_type])
+        if hop.class_type in self.rules.switches:
+            return self._switch(hop, self.rules.switches[hop.class_type])
         if signal == COND:
             return self._next_cond(hop)
         if signal == IMAGE:
             return self._next_image(hop)
         if signal == SIGMAS:
-            return self._edges(hop, "sigmas") if hop.class_type in SIGMAS_PASSTHROUGH else None
+            return self._edges(hop, "sigmas") if hop.class_type in self.rules.sigmas_passthrough else None
         if signal in (GUIDER, SAMPLER, NOISE):  # sources only: no node passes these on
             return None
         if signal == CLIP:
@@ -1061,8 +1067,8 @@ class Walker:
         if signal == LORA_STACK:
             return self._edges(hop, "lora_stack") if hop.class_type == LM_STACKER else None
         if signal in (TEXT, SCALAR):
-            if hop.class_type in VALUE_PASSTHROUGH:
-                return self._edges(hop, VALUE_PASSTHROUGH[hop.class_type])
+            if hop.class_type in self.rules.value_passthrough:
+                return self._edges(hop, self.rules.value_passthrough[hop.class_type])
             widget = self._slot_widget(hop)
             if widget is None and signal == SCALAR and field in hop.inputs:
                 # Rule of last resort for aggregator / pipe nodes: a widget named
@@ -1072,10 +1078,9 @@ class Walker:
                 return self._edges(hop, widget) or None
         return None
 
-    @staticmethod
-    def _slot_widget(hop: Hop):
-        """The widget an ``OUTPUT_WIDGETS`` node's output slot stands for (if it is stored)."""
-        slots = OUTPUT_WIDGETS.get(hop.class_type, ())
+    def _slot_widget(self, hop: Hop):
+        """The widget an ``output_widgets`` node's output slot stands for (if it is stored)."""
+        slots = self.rules.output_widgets.get(hop.class_type, ())
         widget = slots[hop.slot] if 0 <= hop.slot < len(slots) else None
         return widget if widget in hop.inputs else None
 
@@ -1084,12 +1089,12 @@ class Walker:
         return [(key, hop.inputs[key]) for key in keys if _is_ref(hop.inputs.get(key))]
 
     def _next_cond(self, hop: Hop):
-        cls = hop.class_type
-        if cls in TEXT_ENCODERS or cls in COND_BLANK:
+        cls, rules = hop.class_type, self.rules
+        if cls in rules.text_encoders or cls in rules.cond_blank:
             return None
-        if cls in COND_COMBINE:
+        if cls in rules.cond_combine:
             return self._edges(hop, *COND_COMBINE_KEYS)
-        if cls in COND_PASSTHROUGH:
+        if cls in rules.cond_passthrough:
             return self._edges(hop, "conditioning")
         if all(key in hop.inputs for key in POS_NEG_SLOTS):
             key = POS_NEG_SLOTS[hop.slot] if 0 <= hop.slot < len(POS_NEG_SLOTS) else None
@@ -1100,15 +1105,15 @@ class Walker:
         return generic or None
 
     def _next_clip(self, hop: Hop):
-        if hop.class_type in CLIP_SOURCES:
+        if hop.class_type in self.rules.clip_sources:
             return None
         edges = self._edges(hop, "clip")
-        if edges and hop.class_type not in CLIP_PASSTHROUGH:
+        if edges and hop.class_type not in self.rules.clip_passthrough:
             self.log("  (generic: unknown node, its 'clip' input is followed)")
         return edges or None
 
     def _next_latent(self, hop: Hop):
-        if _is_size_source(hop.class_type, hop.inputs):
+        if _is_size_source(hop.class_type, hop.inputs, self.rules):
             return None
         for key in LATENT_INPUTS:
             if _is_ref(hop.inputs.get(key)):
@@ -1121,7 +1126,7 @@ class Walker:
         decoders, encoders and samplers (``LATENT_INPUTS``), to the first node that has none of
         them connected (an empty latent, a loaded image). Every node takes its first connected input.
         """
-        if _is_empty_latent(hop.class_type):
+        if _is_empty_latent(hop.class_type, self.rules):
             return None
         for key in IMAGE_INPUTS + LATENT_INPUTS:
             if _is_ref(hop.inputs.get(key)):
@@ -1190,7 +1195,7 @@ class Walker:
         if key is not None:
             val = inputs[key]
             return val if not isinstance(val, list) else None
-        if hop.class_type in SHOW_PASSTHROUGH:
+        if hop.class_type in self.rules.show_passthrough:
             return self._show_value(hop, SCALAR, field, size)
         if size and field in ("width", "height"):
             found = self._size_of(hop, field)
@@ -1263,7 +1268,7 @@ class Walker:
         cls, inputs = hop.class_type, hop.inputs
         scalar = lambda key: self.scalar(inputs.get(key), key, seen=hop.seen)  # noqa: E731
 
-        if cls in SHOW_PASSTHROUGH:
+        if cls in self.rules.show_passthrough:
             value = self._show_value(hop, TEXT)
             if value is not None:
                 return value
@@ -1315,9 +1320,9 @@ class Walker:
             part_b = self.text(inputs.get("string_b"), hop.seen)
             return str(delimiter if delimiter is not None else "").join((part_a, part_b))
 
-        # Nodes that output one of their text inputs unchanged (see TEXT_PASSTHROUGH).
-        if cls in TEXT_PASSTHROUGH:
-            return self.text(inputs.get(TEXT_PASSTHROUGH[cls]), hop.seen)
+        # Nodes that output one of their text inputs unchanged (``rules.text_passthrough``).
+        if cls in self.rules.text_passthrough:
+            return self.text(inputs.get(self.rules.text_passthrough[cls]), hop.seen)
 
         # Primitive / ShowText / Note and others: a text stored in a widget.
         for key in TEXT_KEYS:
@@ -1357,7 +1362,7 @@ class Walker:
         """The prompt text a conditioning edge was encoded from (merged conditioning: all texts, joined)."""
         parts = []
         for hop in self.walk(ref, COND, None, "all", seen):
-            if hop.class_type not in TEXT_ENCODERS:
+            if hop.class_type not in self.rules.text_encoders:
                 continue
             with self.nested():
                 text = self._encode_text(hop)
@@ -1367,7 +1372,7 @@ class Walker:
 
     def _encode_text(self, hop: Hop) -> str:
         parts = []
-        for key in TEXT_ENCODERS[hop.class_type]:
+        for key in self.rules.text_encoders[hop.class_type]:
             val = hop.inputs.get(key)
             if val is None:
                 continue
@@ -1381,7 +1386,7 @@ class Walker:
     def model_name(self, ref) -> str:
         """File name of the model at the end of the model chain: the first path through a merge."""
         for hop in self.walk(ref, MODEL, None, "first"):
-            widgets = MODEL_LOADERS.get(hop.class_type)
+            widgets = self.rules.model_loaders.get(hop.class_type)
             if widgets is None and hop.terminal:
                 widgets = MODEL_SOURCE_WIDGETS
             if widgets is None:
@@ -1491,17 +1496,17 @@ class Walker:
     def clip_skip(self, ref):
         """
         The clip skip of the first text encoder the conditioning edge ``ref`` reaches: from its
-        ``clip`` input back through the nodes that pass CLIP on (``CLIP_PASSTHROUGH``, any node
-        with a ``clip`` input) to the first ``CLIP_SOURCES`` node, whose layer is negated
+        ``clip`` input back through the nodes that pass CLIP on (``rules.clip_passthrough``, any node
+        with a ``clip`` input) to the first ``rules.clip_sources`` node, whose layer is negated
         (-2 gives 2). None when the walk ends at anything else (a loader, say), the layer is
         not resolved or it is not a negative whole number.
         """
-        encoder = next((hop for hop in self.walk(ref, COND, None, "all") if hop.class_type in TEXT_ENCODERS), None)
+        encoder = next((hop for hop in self.walk(ref, COND, None, "all") if hop.class_type in self.rules.text_encoders), None)
         if encoder is None:
             return None
         self.log(f"  (first text encoder: #{encoder.node_id}, its 'clip' input is followed)")
         source = self.follow(encoder.inputs.get("clip"), CLIP, None, encoder.seen)
-        widget = CLIP_SOURCES.get(source.class_type) if source else None
+        widget = self.rules.clip_sources.get(source.class_type) if source else None
         if widget is None:
             return None
         layer = self.scalar(source.inputs.get(widget), widget, seen=source.seen)
@@ -1517,7 +1522,7 @@ class Walker:
     def latent_size(self, ref):
         """(width, height) if the latent originates from an empty-latent node, otherwise (None, None)."""
         hop = self.follow(ref, LATENT)
-        if hop is None or not _is_size_source(hop.class_type, hop.inputs):
+        if hop is None or not _is_size_source(hop.class_type, hop.inputs, self.rules):
             return None, None
         width = self.scalar(hop.inputs.get("width"), "width", size=True, seen=hop.seen)
         height = self.scalar(hop.inputs.get("height"), "height", size=True, seen=hop.seen)
@@ -1549,7 +1554,7 @@ def _find_output_sampler(walker: Walker):
     hires fix: the one whose latent comes from an empty-latent node. Without such a start
     (img2img), the sampler nearest the output counts.
     """
-    prompt = walker.prompt
+    prompt, rules = walker.prompt, walker.rules
     nodes = {
         nid: node
         for nid, node in prompt.items()
@@ -1559,10 +1564,10 @@ def _find_output_sampler(walker: Walker):
     saves, others, previews = [], [], []
     for nid, node in sorted(nodes.items(), key=lambda item: _id_key(item[0])):
         cls = node["class_type"]
-        if cls in SAVE_CLASSES:
-            saves.append((nid, node, SAVE_CLASSES[cls]))
+        if cls in rules.save_classes:
+            saves.append((nid, node, rules.save_classes[cls]))
         elif _is_ref(node["inputs"].get("images")):
-            if cls in PREVIEW_CLASSES:
+            if cls in rules.preview_classes:
                 previews.append((nid, node, "images"))
             elif nid not in used:
                 others.append((nid, node, "images"))
@@ -1570,12 +1575,12 @@ def _find_output_sampler(walker: Walker):
         walker.log(f"output #{nid} {node['class_type']}")
         samplers, start = [], None
         for hop in walker.walk(node["inputs"].get(key), IMAGE):
-            if _sampler_kind(hop.class_type, hop.inputs):
+            if _sampler_kind(hop.class_type, hop.inputs, rules):
                 samplers.append(hop)
             start = hop
         if not samplers:
             continue
-        if start.terminal and _is_empty_latent(start.class_type):
+        if start.terminal and _is_empty_latent(start.class_type, rules):
             return samplers[-1].node_id, prompt[samplers[-1].node_id], (
                 f"first pass: its latent starts at #{start.node_id} {start.class_type}"
             )
@@ -1585,7 +1590,7 @@ def _find_output_sampler(walker: Walker):
     return None
 
 
-def _find_sampler(prompt: dict):
+def _find_sampler(prompt: dict, rules: Rules):
     """
     The sampler when no output node leads to one, as ``(node_id, node)``, or None: the
     first of the known KSampler classes in the graph (``KSampler`` and ``KSamplerAdvanced``
@@ -1596,7 +1601,7 @@ def _find_sampler(prompt: dict):
         for nid, node in prompt.items()
         if isinstance(node, dict)
         and isinstance(node.get("class_type"), str)
-        and node["class_type"] in SAMPLER_CLASSES
+        and node["class_type"] in rules.sampler_classes
     ]
     if sampler_nodes:
         # Prefer KSampler / KSamplerAdvanced over specialised variants
@@ -1606,7 +1611,7 @@ def _find_sampler(prompt: dict):
         )
     for nid, node in sorted(prompt.items(), key=lambda item: _id_key(item[0])):
         if isinstance(node, dict) and isinstance(node.get("class_type"), str) and isinstance(node.get("inputs"), dict):
-            if _sampler_kind(node["class_type"], node["inputs"]):
+            if _sampler_kind(node["class_type"], node["inputs"], rules):
                 return nid, node
     return None
 
@@ -1635,13 +1640,13 @@ def _ksampler_sources(inputs: dict) -> dict:
 def _sampler_name_source(walker: Walker, ref):
     """``sampler_name`` of a ``sampler`` edge (KSamplerSelect and the like), as a (value, field) pair."""
     hop = walker.follow(ref, SAMPLER)
-    name = SAMPLER_NODES.get(hop.class_type, False) if hop else False
+    name = walker.rules.sampler_nodes.get(hop.class_type, False) if hop else False
     if name is False:
         return None, "sampler_name"
     walker.log(f"  sampler: #{hop.node_id} {hop.class_type}")
     if name is None:
         return hop.inputs.get("sampler_name"), "sampler_name"
-    if hop.class_type in SAMPLER_NOISE_DEVICE:
+    if hop.class_type in walker.rules.sampler_noise_device:
         device = walker.scalar(hop.inputs.get("noise_device"), "noise_device", seen=hop.seen)
         if device not in ("cpu", "gpu"):
             return None, "sampler_name"
@@ -1656,12 +1661,12 @@ def _sigmas_sources(walker: Walker, ref) -> dict:
     between that change the number of steps leave the steps empty.
     """
     hops = list(walker.walk(ref, SIGMAS))
-    source = hops[-1] if hops and hops[-1].terminal and hops[-1].class_type in SCHEDULERS else None
+    source = hops[-1] if hops and hops[-1].terminal and hops[-1].class_type in walker.rules.schedulers else None
     if source is None:
         return {"steps": (None, "steps"), "scheduler": (None, "scheduler"), "model": None}
     walker.log(f"  sigmas: #{source.node_id} {source.class_type}")
-    fixed = SCHEDULERS[source.class_type]
-    resized = any(hop.class_type in SIGMAS_RESIZERS for hop in hops)
+    fixed = walker.rules.schedulers[source.class_type]
+    resized = any(hop.class_type in walker.rules.sigmas_resizers for hop in hops)
     return {
         "steps": (None if resized else source.inputs.get("steps"), "steps"),
         "scheduler": (source.inputs.get("scheduler") if fixed is None else fixed, "scheduler"),
@@ -1692,12 +1697,12 @@ def _advanced_sources(walker: Walker, inputs: dict) -> dict:
     """``SamplerCustomAdvanced``: noise, guider, sampler and sigmas are nodes."""
     sigmas = _sigmas_sources(walker, inputs.get("sigmas"))
     guider = walker.follow(inputs.get("guider"), GUIDER)
-    rule = GUIDERS.get(guider.class_type) if guider else None
+    rule = walker.rules.guiders.get(guider.class_type) if guider else None
     given = guider.inputs if rule else {}
     if rule:
         walker.log(f"  guider: #{guider.node_id} {guider.class_type}")
     noise = walker.follow(inputs.get("noise"), NOISE)
-    seed_key = NOISE_SEEDS.get(noise.class_type) if noise else None
+    seed_key = walker.rules.noise_seeds.get(noise.class_type) if noise else None
     if noise:
         walker.log(f"  noise: #{noise.node_id} {noise.class_type}")
     return {
@@ -1717,7 +1722,7 @@ def _advanced_sources(walker: Walker, inputs: dict) -> dict:
 def _sampler_sources(walker: Walker, node: dict) -> dict:
     """What ``_extract_fields`` reads, for a sampler node of any kind (see ``_sampler_kind``)."""
     inputs = node["inputs"] if isinstance(node.get("inputs"), dict) else {}
-    kind = _sampler_kind(node["class_type"], inputs)
+    kind = _sampler_kind(node["class_type"], inputs, walker.rules)
     if kind == "custom":
         return _custom_sources(walker, inputs)
     if kind == "advanced":
@@ -1759,14 +1764,16 @@ def _extract_fields(walker: Walker, src: dict) -> dict:
     }
 
 
-def _extract(prompt, trace: list | None):
+def _extract(prompt, trace: list | None, rules: Rules | None):
     if not isinstance(prompt, dict):
         return None
-    walker = Walker(prompt, trace)
+    if rules is not None and not isinstance(rules, Rules):
+        raise TypeError(f"rules must be a Rules object (see load_rules), not {type(rules).__name__}")
+    walker = Walker(prompt, trace, rules)
     walker.log("[sampler]")
     found = _safe(lambda: _find_output_sampler(walker), None)
     if found is None:
-        fallback = _find_sampler(prompt)
+        fallback = _find_sampler(prompt, walker.rules)
         if fallback is None:
             return None
         found = (*fallback, "no output node leads to a sampler")
@@ -1779,7 +1786,7 @@ def _extract(prompt, trace: list | None):
     return _extract_fields(walker, src)
 
 
-def extract_from_prompt(prompt: dict) -> dict | None:
+def extract_from_prompt(prompt: dict, rules: Rules | None = None) -> dict | None:
     """
     Find the sampler that made the saved picture in the ComfyUI graph and extract all
     relevant generation parameters. Returns None when no sampler node is found or the
@@ -1787,7 +1794,9 @@ def extract_from_prompt(prompt: dict) -> dict | None:
     (without an output node leading to one, ``_find_sampler``).
 
     ``prompt`` is the parsed ComfyUI API prompt (node id -> {"class_type", "inputs"}).
-    The returned dict always has these keys; a value that cannot be resolved (or
+    ``rules`` are the node classes known to the walk: ``DEFAULT_RULES`` when None, else what
+    ``DEFAULT_RULES.extend(data)`` or ``load_rules(path)`` made of them (a ``Rules`` object only,
+    anything else is a ``TypeError``). The returned dict always has these keys; a value that cannot be resolved (or
     whose extraction fails) is "" (text fields), None (scalars) or [] (loras):
 
     - ``positive``, ``negative``: prompt text (str)
@@ -1799,13 +1808,13 @@ def extract_from_prompt(prompt: dict) -> dict | None:
     - ``clip_skip``: int >= 1 from the ``CLIPSetLastLayer`` on the clip path of the positive
       prompt's first text encoder (-2 is 2), None without one
     """
-    return _extract(prompt, None)
+    return _extract(prompt, None, rules)
 
 
-def trace_from_prompt(prompt: dict):
-    """``(info, lines)``: ``extract_from_prompt`` and the path it took, as text lines."""
+def trace_from_prompt(prompt: dict, rules: Rules | None = None):
+    """``(info, lines)``: ``extract_from_prompt`` (with the same ``rules``) and the path it took, as text lines."""
     trace: list = []
-    return _extract(prompt, trace), trace
+    return _extract(prompt, trace, rules), trace
 
 
 # ---------------------------------------------------------------------------
@@ -2058,7 +2067,7 @@ def _resource_values(resources) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Command line: python3 graphwalk.py <image.png | prompt.json> [--trace]
+# Command line: python3 graphwalk.py <image.png | prompt.json> [--trace] [--rules FILE]
 # ---------------------------------------------------------------------------
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -2107,13 +2116,35 @@ def load_prompt(path: str):
     return graph if isinstance(graph, dict) else None
 
 
+USAGE = "usage: python3 graphwalk.py <image.png | prompt.json> [--trace] [--rules FILE]"
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    trace = "--trace" in args
-    paths = [a for a in args if a != "--trace"]
-    if len(paths) != 1 or paths[0].startswith("-"):
-        print("usage: python3 graphwalk.py <image.png | prompt.json> [--trace]", file=sys.stderr)
+    trace, rules_path, paths = False, None, []
+    while args:
+        arg = args.pop(0)
+        if arg == "--trace":
+            trace = True
+        elif arg == "--rules" and args:
+            rules_path = args.pop(0)
+        elif arg.startswith("--rules="):
+            rules_path = arg[len("--rules=") :]
+        else:
+            paths.append(arg)
+    if len(paths) != 1 or paths[0].startswith("-") or rules_path == "":
+        print(USAGE, file=sys.stderr)
         return 2
+    rules = None
+    if rules_path is not None:
+        try:
+            rules = load_rules(rules_path)
+        except OSError as exc:
+            print(f"cannot read {rules_path}: {exc}", file=sys.stderr)
+            return 2
+        except RulesError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     try:
         prompt = load_prompt(paths[0])
     except (OSError, ValueError) as exc:
@@ -2122,7 +2153,7 @@ def main(argv=None) -> int:
     if prompt is None:
         print("no ComfyUI 'prompt' graph found", file=sys.stderr)
         return 1
-    info, lines = trace_from_prompt(prompt)
+    info, lines = trace_from_prompt(prompt, rules)
     if info is None:
         print("no known sampler node in the graph", file=sys.stderr)
         return 1
