@@ -449,6 +449,16 @@ class TextRules(unittest.TestCase):
         g["2"]["inputs"]["text"] = ref(5)
         self.assertEqual(graphwalk.extract_from_prompt(g, rules)["positive"], "a red apple")
 
+    def test_a_text_passthrough_node_without_a_rule_reads_no_text(self):
+        # better empty than wrong: 'prompt' is no generic text key, no node is built in for it
+        g = basic_graph()
+        g["5"] = node("LLMPromptEnhancer", prompt=ref(6))
+        g["6"] = node("ImpactWildcardProcessor", wildcard_text="__x__", populated_text="a red apple")
+        g["2"]["inputs"]["text"] = ref(5)
+        self.assertEqual(extract(g)["positive"], "")
+        self.assertEqual(graphwalk.extract_from_prompt(g, graphwalk.DEFAULT_RULES)["positive"], "")
+        self.assertEqual(graphwalk.TEXT_PASSTHROUGH, {})
+
     def test_local_prompt_enhancer_is_not_supported(self):
         g = basic_graph()
         g["5"] = node("LocalPromptEnhancer", prompt="a red apple", output_text="something else")
