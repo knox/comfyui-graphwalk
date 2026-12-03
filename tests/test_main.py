@@ -526,6 +526,17 @@ class RulesFile(AdapterCase):
         self.assertEqual(result.params.pos_prompt, [POSITIVE])
         self.assertEqual(self.parse_with(module, self.prompter_graph()).params.pos_prompt, [])
 
+    def test_a_file_with_many_errors_is_logged_in_part(self):
+        path = self.rules_file(json.dumps({"cond_blank": [f"Bad{n}" for n in range(3)] + list(range(40)),
+                                           "text_passthrough": {"X" * 3000: 1}}))
+        module, info, warn = self.load(**{self.ENV: str(path)})
+        warn.assert_called_once()
+        message = warn.call_args.args[0] % warn.call_args.args[1:]
+        self.assertIn("(41 errors)", message)
+        self.assertIn("… and 31 more", message)
+        self.assertLess(len(message), 3000)
+        self.assertIs(module._rules, adapter._core.DEFAULT_RULES)
+
     def test_file_that_is_not_json_warns_and_the_defaults_apply(self):
         path = self.rules_file("{not json")
         module, info, warn = self.load(**{self.ENV: str(path)})
@@ -554,8 +565,13 @@ class RulesFile(AdapterCase):
     def test_the_log_never_carries_prompt_text(self):
         path = self.rules_file(json.dumps({"text_passthrough": {"MyPrompter": "prompt"}}))
         module, info, warn = self.load(**{self.ENV: str(path)})
-        self.parse_with(module, self.prompter_graph())
+        levels = ("debug", "info", "warning", "error", "exception", "critical")
+        with mock.patch.multiple(module.logger, **{level: mock.DEFAULT for level in levels}) as parsing:
+            for graph in (self.prompter_graph(), basic_graph()):
+                self.parse_with(module, graph)
         calls = info.call_args_list + warn.call_args_list
+        for mocked in parsing.values():
+            calls += mocked.call_args_list
         self.assertNotIn(POSITIVE, json.dumps([str(c) for c in calls]))
 
 

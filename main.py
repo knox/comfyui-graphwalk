@@ -127,7 +127,9 @@ def _rules_from_env(environ=None):
     try:
         rules = _core.load_rules(path)
     except (_core.RulesError, OSError) as e:
-        logger.warning("ComfyUI Graph-Walk: rules file ignored, using the default rules (%s): %s", RULES_ENV, e)
+        # the log gets the first errors, each cut short: a file with thousands of them must not flood it
+        reason = e.summary() if isinstance(e, _core.RulesError) else str(e)[:300]
+        logger.warning("ComfyUI Graph-Walk: rules file ignored, using the default rules (%s): %s", RULES_ENV, reason)
         return _core.DEFAULT_RULES
     except Exception as e:  # noqa: BLE001 - whatever else: never keep the plugin from loading
         logger.warning(
