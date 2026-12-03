@@ -441,11 +441,13 @@ class LoraStacks(unittest.TestCase):
 
 class TextRules(unittest.TestCase):
     def test_text_passthrough_and_wildcard(self):
+        # a node that hands one of its text inputs on is a rule the caller adds (the local rules file)
+        rules = graphwalk.DEFAULT_RULES.extend({"text_passthrough": {"LLMPromptEnhancer": "prompt"}})
         g = basic_graph()
         g["5"] = node("LLMPromptEnhancer", prompt=ref(6))
         g["6"] = node("ImpactWildcardProcessor", wildcard_text="__x__", populated_text="a red apple")
         g["2"]["inputs"]["text"] = ref(5)
-        self.assertEqual(extract(g)["positive"], "a red apple")
+        self.assertEqual(graphwalk.extract_from_prompt(g, rules)["positive"], "a red apple")
 
     def test_local_prompt_enhancer_is_not_supported(self):
         g = basic_graph()
