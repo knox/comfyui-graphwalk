@@ -304,7 +304,7 @@ versions with it. In IIB the file is named by the variable `IIB_COMFYUI_PARSER_R
 see [Install](#node-classes-of-your-own-optional).
 
 **The file** is one JSON object. Its keys are the names of the fields of `Rules`, which
-are the table names in lower case (`TEXT_PASSTHROUGH` is `text_passthrough`); all 24 can
+are the table names in lower case (`TEXT_PASSTHROUGH` is `text_passthrough`); all 25 can
 be used, and each takes the form of its table:
 
 - a table that is a set of classes takes a list of class names:
@@ -313,7 +313,9 @@ be used, and each takes the form of its table:
   `"text_passthrough": {"MyNode": "prompt"}`, `"save_classes": {"MySave": "images"}`;
 - tables whose entries are several names take a list of names (`text_encoders`,
   `model_loaders`; `output_widgets` with `null` for a slot that carries nothing), and
-  `noise_seeds`, `sampler_nodes` and `schedulers` take a name or `null`;
+  `noise_seeds`, `sampler_nodes`, `schedulers` and `prompt_savers` take a name or `null`
+  (`prompt_savers`: `null` for a node that has `positive` and `negative` itself, else
+  the input whose link leads to one that has);
 - `guiders` takes an object `{"positive": …, "negative": …, "cfg": …}` of input names,
   `switches` an object with the fields of `Switch` (`kind` is required, the other fields
   must be those the kind uses).
@@ -335,7 +337,8 @@ tables too: a class that is already in one table cannot be added to another (`"s
 ["ConditioningSetArea"]`, `"sigmas_resizers": ["BasicScheduler"]`), and neither can the
 classes the code of the walker treats by name (`Reroute`, the LoRA loaders, `RegexReplace`,
 `StringConcatenate`, …, listed in `BUILT_IN_CLASSES`). The error names the table the class
-is in. A class of your own can be in several tables (a scheduler that is also a sigmas
+is in. One table is about a class's role and not its kind, so it does not conflict:
+`prompt_savers` with `save_classes` (a save node that also holds the prompts). A class of your own can be in several tables (a scheduler that is also a sigmas
 passthrough), as long as the file adds it to all of them at once.
 
 **All or nothing.** The file is checked as a whole before any of it applies: a JSON
@@ -429,6 +432,26 @@ A text edge is followed recursively until a string is produced:
 | Switches | see [Switches](#switches) |
 | Display nodes | follow the passthrough input; the cached widget is the fallback when the source cannot be resolved (see [Sampler scalars](#sampler-scalars)) |
 | Primitive / `Note` / `TriggerWord Toggle` / … | any node storing a scalar in `value`, `text`, `string`, `populated_text` or `trigger_words` |
+
+**Prompts from an Image Saver.** Where the conditioning path of a prompt is left open and
+the picture was saved by an Image Saver node, the text at that node's `positive` (or
+`negative`) input is the prompt. The nodes are in the [node lists](#node-lists):
+`Image Saver` holds the texts itself; `Image Saver Simple` has them through the node
+at its `metadata` input (`Image Saver Metadata`, also through a `Reroute`). Not read are
+`Image Saver (From Pipe)`, whose pipe can be edited on the way (`Edit Image Saver Pipe`),
+and a metadata node that is another class (`Edit Metadata`). The fallback is narrow:
+
+- It only fills what is open, never a text the conditioning gave.
+- *Open* means a path that ends at a node that is not a text encoder, at a dead end
+  (a switch that selects nothing, a missing node), or at an encoder whose text does not
+  resolve. A text that the graph itself makes empty (`text: ""`, an empty string node)
+  is not open, and neither is a path that ends in a node that blanks the conditioning on
+  purpose (`ConditioningZeroOut`, or a class of `cond_blank`), in any branch of a merge.
+- The sampler (or its guider) must have the input as an edge: `BasicGuider` has no negative
+  prompt, so a negative at the saver is not used.
+- Only a connected input of the saver counts, not a literal in its widget. The `parameters`
+  chunk of the image is not read for this, it only supplies the
+  [resources](#image-saver-resources).
 
 ### Conditioning
 
@@ -592,6 +615,8 @@ hand.
 - Save nodes taking the pictures at `images`: `SaveImage` · `SaveImageAdvanced` · `SaveAnimatedWEBP` · `SaveAnimatedPNG` · `SaveWEBM` · `Image Saver` · `Image Saver Simple` · `Image Saver (From Pipe)` · `Save Image (LoraManager)` · `SaveImageKJ` · `SaveImageWithAlpha` · `easy imageSave`
 - Save nodes taking the pictures at `video`: `SaveVideo`
 - Preview nodes: `ImageSender` · `PreviewAnimation` · `PreviewBridge` · `PreviewImage` · `SaveImageWebsocket`
+- Prompt texts at `positive` and `negative`, read where the conditioning is open: `Image Saver` · `Image Saver Metadata`
+  - `Image Saver Simple`: through the node at its `metadata` input
 - Inputs followed from a picture back to its latent: `images` · `image` · `pixels` · `video` · `latent` · `latent_image` · `samples` · `LATENT`
 
 #### Text encoders
@@ -771,7 +796,7 @@ docker run --rm -v "$PWD":/app/plugins/comfyui_graphwalk:ro -w /app <iib-image> 
 All graphs and prompts in the tests are synthetic: `test_graphwalk.py` tests the
 behaviour of the whole extraction, `test_rules.py` one rule table and heuristic at a
 time, `test_sampler.py` the choice of the sampler (hires fix, refiner, img2img,
-several output nodes, fallback), `test_custom_sampler.py` `SamplerCustom(Advanced)`
+several output nodes, fallback), `test_saver_prompts.py` the prompts of an Image Saver node, `test_custom_sampler.py` `SamplerCustom(Advanced)`
 with every guider, noise, sampler and scheduler node, `test_models.py` the encoders
 and empty latents of newer models, `test_clip_skip.py` the clip skip, `test_trace.py` the trace mode and the command
 line, `test_supported_nodes.py` that the [node lists](#node-lists) match the rule

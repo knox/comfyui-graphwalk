@@ -148,6 +148,17 @@ PREVIEW_CLASSES = {
     "ImageSender",  # Impact Pack
     "SaveImageWebsocket",  # saves nothing
 }
+# Save nodes that hold the prompt texts (ComfyUI-Image-Saver). Where the way back from the sampler's
+# conditioning ends in something unknown, these texts are read instead, see ``Walker.saver_text``.
+# Class -> None where the node has the inputs ``positive`` and ``negative`` itself, else the name of
+# its input that is wired to a node of this table that has them (``Image Saver Simple`` takes its
+# prompts from the ``metadata`` of an ``Image Saver Metadata``). ``Image Saver (From Pipe)`` is not
+# here: its pipe can be edited on the way (``Edit Image Saver Pipe``), the texts are not at one node.
+PROMPT_SAVERS = {
+    "Image Saver": None,
+    "Image Saver Simple": "metadata",
+    "Image Saver Metadata": None,
+}
 # Inputs a node on the picture's way back takes its picture (or latent) from; the first
 # one that is connected is followed. VAEDecode(Tiled) takes ``samples``, VAEEncode
 # ``pixels``, upscalers ``image``, CreateVideo ``images``, GetVideoComponents ``video``.
@@ -577,6 +588,15 @@ class RulesError(ValueError):
         return head + "".join(f"\n  - {line}" for line in lines)
 
 
+# Tables whose classes may be in another table as well, because they say something else about a
+# class than what it is: a save node that holds the prompts.
+_COMPATIBLE = {frozenset(("prompt_savers", "save_classes"))}
+
+
+def _compatible(table: str, other: str) -> bool:
+    return frozenset((table, other)) in _COMPATIBLE
+
+
 _SWITCH_KINDS = {
     # kind -> (fields it uses, fields that must be given)
     "bool": ((), ()),
@@ -710,6 +730,7 @@ _TABLE_SHAPES = {
     "output_widgets": _slots,
     "value_passthrough": _name,
     "switches": _switch,
+    "prompt_savers": _optional_name,
 }
 
 
@@ -777,6 +798,8 @@ class Rules:
     output_widgets: Mapping
     value_passthrough: Mapping
     switches: Mapping
+    # the fields after these have defaults, so that Rules made with the 24 before them still work
+    prompt_savers: Mapping = dataclasses.field(default_factory=dict)
 
     def __post_init__(self):
         for table, entry in _TABLE_SHAPES.items():
@@ -809,7 +832,11 @@ class Rules:
         for cls in listed:
             if not isinstance(cls, str) or not cls or cls in current:
                 continue  # not a class name (reported by the form check) or the same class again
-            elsewhere = [other for other in _TABLE_SHAPES if other != table and cls in getattr(self, other)]
+            elsewhere = [
+                other
+                for other in _TABLE_SHAPES
+                if other != table and cls in getattr(self, other) and not _compatible(table, other)
+            ]
             if cls in BUILT_IN_CLASSES:
                 elsewhere.append("the code of graphwalk")
             if elsewhere:
@@ -830,7 +857,7 @@ class Rules:
         every other table maps a class to its entry: a name (``"text_passthrough": {"MyNode": "prompt"}``),
         a list of names (``text_encoders``, ``model_loaders``), a list with ``null`` for slots that carry
         nothing (``output_widgets``), ``null`` or a name (``noise_seeds``, ``sampler_nodes``,
-        ``schedulers``), an object ``{"positive", "negative", "cfg"}`` (``guiders``) or the fields of
+        ``schedulers``, ``prompt_savers``), an object ``{"positive", "negative", "cfg"}`` (``guiders``) or the fields of
         ``Switch`` with ``kind`` (``switches``).
 
         The whole of ``data`` is checked before anything applies. Unknown keys (a typo such as
@@ -902,6 +929,7 @@ DEFAULT_RULES = Rules(
     output_widgets=OUTPUT_WIDGETS,
     value_passthrough=VALUE_PASSTHROUGH,
     switches=SWITCHES,
+    prompt_savers=PROMPT_SAVERS,
 )
 
 
@@ -1088,12 +1116,23 @@ class Walker:
         self.trace = trace
         self.rules = DEFAULT_RULES if rules is None else rules
         self._depth = 0
+        # How often a text could not be resolved (an unknown node, a dead end), see ``cond_open``.
+        self.gaps = 0
 
     # --- trace -------------------------------------------------------------
 
     def log(self, line: str):
         if self.trace is not None:
             self.trace.append("  " * self._depth + line)
+
+    @contextmanager
+    def quiet(self):
+        """Without a trace: for a look at the graph that is not a step of the extraction."""
+        trace, self.trace = self.trace, None
+        try:
+            yield
+        finally:
+            self.trace = trace
 
     @contextmanager
     def nested(self):
@@ -1113,24 +1152,11 @@ class Walker:
         walk is one path; ``"all"`` follows every one. ``field`` is the name of the
         value being resolved (scalars only).
         """
-        if not _is_ref(ref):
+        hop = self._enter(ref, seen)
+        if hop is None:
             return
-        node_id = str(ref[0])
-        node = self.prompt.get(node_id)
-        if node_id in seen or not isinstance(node, dict):
-            return
-        class_type = node.get("class_type")
-        inputs = node.get("inputs")
-        slot = ref[1] if len(ref) > 1 and isinstance(ref[1], int) else 0
-        hop = Hop(
-            node_id,
-            class_type if isinstance(class_type, str) else "",
-            inputs if isinstance(inputs, dict) else {},
-            slot,
-            seen | {node_id},
-        )
         header = len(self.trace) if self.trace is not None else 0
-        self.log(f"{via or '·'} -> #{node_id} {hop.class_type}[{slot}]")
+        self.log(f"{via or '·'} -> #{hop.node_id} {hop.class_type}[{hop.slot}]")
         edges = self._next(hop, signal, field)
         hop.terminal = edges is None
         hop.dead = edges == []
@@ -1141,6 +1167,25 @@ class Walker:
         yield hop
         for key, nxt in (edges or [])[: 1 if branches == "first" else None]:
             yield from self.walk(nxt, signal, field, branches, hop.seen, key)
+
+    def _enter(self, ref, seen) -> Hop | None:
+        """The node an edge leads to as a Hop, None for no edge, an unknown node or one already on the path."""
+        if not _is_ref(ref):
+            return None
+        node_id = str(ref[0])
+        node = self.prompt.get(node_id)
+        if node_id in seen or not isinstance(node, dict):
+            return None
+        class_type = node.get("class_type")
+        inputs = node.get("inputs")
+        slot = ref[1] if len(ref) > 1 and isinstance(ref[1], int) else 0
+        return Hop(
+            node_id,
+            class_type if isinstance(class_type, str) else "",
+            inputs if isinstance(inputs, dict) else {},
+            slot,
+            seen | {node_id},
+        )
 
     def follow(self, ref, signal: str, field: str | None = None, seen=frozenset()):
         """The source node ``ref`` leads to through nodes that pass the signal on (a Hop), or None."""
@@ -1398,6 +1443,7 @@ class Walker:
             return str(ref)
         hop = self.follow(ref, TEXT, None, seen)
         if hop is None:
+            self.gaps += 1
             return ""
         with self.nested():
             return self._text_of(hop)
@@ -1418,6 +1464,8 @@ class Walker:
         # ImpactWildcardProcessor: 'populated_text' holds the already-resolved
         # wildcard text (when mode='reproduce').
         if cls == "ImpactWildcardProcessor":
+            if "populated_text" not in inputs:
+                self.gaps += 1
             populated = inputs.get("populated_text", "")
             if _is_ref(populated):
                 return self.text(populated, hop.seen)
@@ -1470,6 +1518,7 @@ class Walker:
             if val is not None and not isinstance(val, dict):
                 self.log(f"  = widget '{key}'")
                 return str(val)
+        self.gaps += 1  # a node that holds no text in a widget we know
         return ""
 
     def _string_function(self, hop: Hop) -> str:
@@ -1507,6 +1556,75 @@ class Walker:
             if text:
                 parts.append(text)
         return ", ".join(parts)
+
+    def cond_open(self, ref) -> bool:
+        """
+        Whether the conditioning edge ``ref`` leaves the text of its prompt open: some path ends at a
+        node that is not a text encoder or a blank source (``rules.cond_blank``), at a dead end (a
+        switch with nothing selected, a missing edge), or at an encoder whose text does not resolve. A text
+        that resolves to nothing (an empty widget) is not open: the graph says it is empty. False as well where
+        a path ends in a node that blanks the conditioning on purpose, whatever the other paths do.
+        """
+        with self.quiet():
+            gaps, blank = self._cond_ends(ref, frozenset())
+        return gaps > 0 and not blank
+
+    def _cond_ends(self, ref, seen):
+        """``(number of paths left open, whether one ends in a blank source)`` below the edge ``ref``."""
+        hop = self._enter(ref, seen)
+        if hop is None:
+            return 1, False
+        edges = self._next(hop, COND, None)
+        if edges is None:
+            if hop.class_type in self.rules.cond_blank:
+                return 0, True
+            if hop.class_type not in self.rules.text_encoders:
+                return 1, False
+            before = self.gaps
+            self._encode_text(hop)
+            held = any(hop.inputs.get(key) is not None for key in self.rules.text_encoders[hop.class_type])
+            return (0 if held and self.gaps == before else 1), False
+        gaps, blank = (0 if edges else 1), False
+        for _key, nxt in edges:
+            more, blanked = self._cond_ends(nxt, hop.seen)
+            gaps, blank = gaps + more, blank or blanked
+        return gaps, blank
+
+    def _saver_inputs(self, saver: dict):
+        """The inputs of the node that holds the prompt texts for ``saver`` (``rules.prompt_savers``), or None."""
+        rules = self.rules
+        via = rules.prompt_savers.get(saver.get("class_type"), False)
+        inputs = saver.get("inputs")
+        if via is False or not isinstance(inputs, dict):
+            return None
+        if via is None:
+            return inputs
+        hop = self.follow(inputs.get(via), "METADATA")  # through Reroute and switches to the node itself
+        if hop is not None and rules.prompt_savers.get(hop.class_type, False) is None:
+            return hop.inputs
+        return None
+
+    def saver_text(self, saver: dict, key: str, cond_ref) -> str:
+        """
+        The text the save node ``saver`` holds at its ``positive`` or ``negative`` input (``key``), for a
+        prompt whose conditioning edge ``cond_ref`` left its text open (``cond_open``): the text its edge
+        resolves to, else "". Only where the sampler or guider has the input (``cond_ref`` is an edge), only
+        a connected input counts (the graph stays the source: a literal is a leftover of the widget), and not
+        where the graph itself says the prompt is empty (an empty text, a node that blanks the conditioning
+        on purpose): the text the saver is given there was not encoded.
+        """
+        if not _is_ref(cond_ref):
+            return ""
+        inputs = self._saver_inputs(saver)
+        edge = inputs.get(key) if inputs is not None else None
+        if not _is_ref(edge):
+            return ""
+        if not self.cond_open(cond_ref):
+            self.log("  (the conditioning is empty in the graph itself: the save node's text is not used)")
+            return ""
+        self.log(f"  (the conditioning gives no text: the save node's '{key}' input is read)")
+        with self.nested():
+            return self.text(edge)
 
     def _encode_text(self, hop: Hop) -> str:
         parts = []
@@ -1680,9 +1798,21 @@ def _safe(func, default):
         return default
 
 
+class _Pick(NamedTuple):
+    """
+    The sampler a graph is read from: ``node_id``, ``node`` and the ``reason`` (for the trace).
+    ``saver``: the output node the picture was written by.
+    """
+
+    node_id: str
+    node: dict
+    reason: str
+    saver: dict | None = None
+
+
 def _find_output_sampler(walker: Walker):
     """
-    The sampler the saved pictures come from, as ``(node_id, node, reason)``, or None.
+    The sampler the saved pictures come from, as a ``_Pick``, or None.
 
     Starts at the output nodes: save nodes first (known classes, then any node with an
     ``images`` input that nothing uses), preview nodes only when no save node leads to a
@@ -1718,12 +1848,19 @@ def _find_output_sampler(walker: Walker):
             start = hop
         if not samplers:
             continue
+        saver = node  # whether it holds prompt texts is for ``Walker.saver_text`` to say (``rules.prompt_savers``)
         if start.terminal and _is_empty_latent(start.class_type, rules):
-            return samplers[-1].node_id, prompt[samplers[-1].node_id], (
-                f"first pass: its latent starts at #{start.node_id} {start.class_type}"
+            return _Pick(
+                samplers[-1].node_id,
+                prompt[samplers[-1].node_id],
+                f"first pass: its latent starts at #{start.node_id} {start.class_type}",
+                saver=saver,
             )
-        return samplers[0].node_id, prompt[samplers[0].node_id], (
-            "nearest to the output: no empty latent at the start of its way back"
+        return _Pick(
+            samplers[0].node_id,
+            prompt[samplers[0].node_id],
+            "nearest to the output: no empty latent at the start of its way back",
+            saver=saver,
         )
     return None
 
@@ -1868,8 +2005,11 @@ def _sampler_sources(walker: Walker, node: dict) -> dict:
     return _ksampler_sources(inputs)
 
 
-def _extract_fields(walker: Walker, src: dict) -> dict:
-    """The result dict for a sampler described by ``src`` (see ``_ksampler_sources``)."""
+def _extract_fields(walker: Walker, src: dict, saver: dict | None = None) -> dict:
+    """
+    The result dict for a sampler described by ``src`` (see ``_ksampler_sources``). ``saver``: the
+    save node that holds the prompt texts, read where the conditioning gives none (``Walker.saver_text``).
+    """
 
     def field(name, func, default):
         walker.log(f"[{name}]")
@@ -1886,9 +2026,15 @@ def _extract_fields(walker: Walker, src: dict) -> dict:
     width, height = _safe(lambda: walker.latent_size(src["latent"]), (None, None))
     walker.log(f"= {width!r} x {height!r}")
 
+    def prompt(name):
+        text = field(name, lambda: walker.cond_text(src[name]), "")
+        if text or saver is None:
+            return text
+        return field(f"{name}, from the save node", lambda: walker.saver_text(saver, name, src[name]), "")
+
     return {
-        "positive": field("positive", lambda: walker.cond_text(src["positive"]), ""),
-        "negative": field("negative", lambda: walker.cond_text(src["negative"]), ""),
+        "positive": prompt("positive"),
+        "negative": prompt("negative"),
         "seed": scalar("seed"),
         "steps": scalar("steps"),
         "cfg": scalar("cfg"),
@@ -1914,14 +2060,13 @@ def _extract(prompt, trace: list | None, rules: Rules | None):
         fallback = _find_sampler(prompt, walker.rules)
         if fallback is None:
             return None
-        found = (*fallback, "no output node leads to a sampler")
-    nid, node, reason = found
-    walker.log(f"sampler #{nid} {node['class_type']} ({reason})")
-    src = _safe(lambda: _sampler_sources(walker, node), None)
+        found = _Pick(*fallback, "no output node leads to a sampler")
+    walker.log(f"sampler #{found.node_id} {found.node['class_type']} ({found.reason})")
+    src = _safe(lambda: _sampler_sources(walker, found.node), None)
     if src is None:  # the sampler's inputs could not be read: as if there were none
         walker.log("(the sampler's inputs could not be read)")
         return None
-    return _extract_fields(walker, src)
+    return _extract_fields(walker, src, found.saver)
 
 
 def extract_from_prompt(prompt: dict, rules: Rules | None = None) -> dict | None:
@@ -1937,7 +2082,9 @@ def extract_from_prompt(prompt: dict, rules: Rules | None = None) -> dict | None
     anything else is a ``TypeError``). The returned dict always has these keys; a value that cannot be resolved (or
     whose extraction fails) is "" (text fields), None (scalars) or [] (loras):
 
-    - ``positive``, ``negative``: prompt text (str)
+    - ``positive``, ``negative``: prompt text (str); where the conditioning gives none, the text at
+      the ``positive`` / ``negative`` input of the Image Saver node that saved the picture (see
+      ``Walker.saver_text``)
     - ``seed``, ``steps``, ``cfg``: as stored in the graph (int / float, rarely str)
     - ``sampler_name``, ``scheduler``: str or None
     - ``model_name``: checkpoint / unet file name as in the graph (str)

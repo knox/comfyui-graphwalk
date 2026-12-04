@@ -109,6 +109,21 @@ class EveryTable(unittest.TestCase):
         g["9"]["inputs"]["positive"] = ref(5)
         self.check(g, "positive", {"cond_blank": ["MyZeroOut"]}, POSITIVE, "")
 
+    def test_prompt_savers(self):
+        g = text_graph()
+        g["2"] = node("MyEncode", text=ref(6), clip=ref(1, 1))  # no known encoder: the sampler's path has no text
+        g["6"] = node("PrimitiveString", value="a red apple")
+        g = with_output(g, save_class="MySave")
+        g["21"]["inputs"]["positive"] = ref(6)
+        self.check(g, "positive", {"save_classes": {"MySave": "images"}}, "", "")  # a save node alone is no source
+        ext = {"save_classes": {"MySave": "images"}, "prompt_savers": {"MySave": None}}
+        self.check(g, "positive", ext, "", "a red apple")
+        # a save node that gets its prompts from a node of its own: the way through the link is named
+        g["21"]["inputs"] = {"images": ref(20), "meta": ref(22)}
+        g["22"] = node("MyMeta", positive=ref(6))
+        ext = {"save_classes": {"MySave": "images"}, "prompt_savers": {"MySave": "meta", "MyMeta": None}}
+        self.check(g, "positive", ext, "", "a red apple")
+
     # --- model, clip, latent ---------------------------------------------------
 
     def test_model_loaders(self):
@@ -298,6 +313,14 @@ class Passing(unittest.TestCase):
 
     def test_a_graph_that_is_no_dict_gives_none_whatever_the_rules(self):
         self.assertIsNone(graphwalk.extract_from_prompt([], DEFAULT_RULES))
+
+    def test_rules_made_with_the_24_tables_of_2_1_still_work(self):
+        names = [f.name for f in dataclasses.fields(Rules) if f.name != "prompt_savers"]
+        self.assertEqual(len(names), 24)
+        rules = Rules(**{name: getattr(DEFAULT_RULES, name) for name in names})
+        self.assertEqual(rules.prompt_savers, {})
+        self.assertIsNotNone(graphwalk.extract_from_prompt(basic_graph(), rules))
+        self.assertEqual(hash(rules), hash(Rules(**{name: getattr(DEFAULT_RULES, name) for name in names})))
 
     def test_rules_made_by_hand_are_used_as_given(self):
         # no class known at all: nothing is a sampler, a text encoder or a loader by class

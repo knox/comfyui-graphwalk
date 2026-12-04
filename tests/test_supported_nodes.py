@@ -65,7 +65,7 @@ class Rendering(unittest.TestCase):
 
     def test_a_rules_table_the_lists_do_not_read_is_reported(self):
         rules = CORE.DEFAULT_RULES
-        wider = dataclasses.make_dataclass("WiderRules", [("new_table", frozenset)], bases=(type(rules),), frozen=True)
+        wider = dataclasses.make_dataclass("WiderRules", [("new_table", frozenset, dataclasses.field(default=frozenset()))], bases=(type(rules),), frozen=True)
         values = {field.name: getattr(rules, field.name) for field in dataclasses.fields(rules)}
         namespace = type("Module", (), {})()
         namespace.__dict__.update(vars(CORE))

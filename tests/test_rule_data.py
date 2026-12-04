@@ -71,6 +71,7 @@ NEW = {
         {"MyIndexSwitch": {"kind": "index", "select": "which", "prefixes": ["in"]}},
         graphwalk.Switch("index", select="which", prefixes=("in",)),
     ),
+    "prompt_savers": ({"MyPromptSave": "meta"}, "meta"),
 }
 
 # One wrong value per table.
@@ -99,13 +100,14 @@ WRONG_FORM = {
     "output_widgets": {"MyMulti": "seed"},
     "value_passthrough": {"MyValue": 1},
     "switches": {"MySwitch": {"select": "x"}},
+    "prompt_savers": {"MySave": 5},
 }
 
 
 class Tables(unittest.TestCase):
     def test_a_field_for_every_table_with_its_content(self):
         self.assertEqual(TABLES, list(graphwalk._TABLE_SHAPES))
-        self.assertEqual(len(TABLES), 24)
+        self.assertEqual(len(TABLES), 25)
         for name in TABLES:
             table = getattr(graphwalk, name.upper())
             value = getattr(DEFAULT_RULES, name)
@@ -218,6 +220,7 @@ class Extend(unittest.TestCase):
             "output_widgets": {"String Literal (Image Saver)": ["int"]},
             "value_passthrough": {"Any to String (Image Saver)": "text"},
             "switches": {"ComfySwitchNode": {"kind": "soft"}},
+            "prompt_savers": {"Image Saver Simple": "pipe"},
         }
         for name, data in cases.items():
             with self.subTest(name):

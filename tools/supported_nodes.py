@@ -117,6 +117,11 @@ def _render(t, r) -> str:
         classes = [cls for cls, value in r.save_classes.items() if value == key]
         bullet(f"Save nodes taking the pictures at `{key}`: {_names(classes)}")
     bullet(f"Preview nodes: {_names(_sorted(r.preview_classes))}")
+    holders = [cls for cls, via in r.prompt_savers.items() if via is None]
+    bullet(f"Prompt texts at `positive` and `negative`, read where the conditioning is open: {_names(holders)}")
+    for cls, via in r.prompt_savers.items():
+        if via is not None:
+            out.append(f"  - `{cls}`: through the node at its `{via}` input")
     bullet(f"Inputs followed from a picture back to its latent: {_names(t.IMAGE_INPUTS + t.LATENT_INPUTS)}")
 
     section("Text encoders")
