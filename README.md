@@ -559,8 +559,15 @@ the size is read from the first `W×H` / `WxH` in one of its literal string widg
 a preset label `Portrait 2:3 · 1152×1728 · 1.9 MP`, width first); without one, a widget
 whose name contains `width` / `height` (e.g. `custom_width`) is used. This applies only
 to the node at the end of the `width` / `height` edge of an empty-latent node, never to
-other fields. Pickers that compute the size from aspect ratio and megapixels are not
-covered.
+other fields.
+
+ComfyUI's `ResolutionSelector` has no such widgets either: it calculates width (output 0)
+and height (output 1) from `aspect_ratio`, `megapixels` and `multiple`. The same sum is
+done here (the pixels of `megapixels` x 1024 x 1024 in the ratio of the label, each side
+rounded to the multiple); a label that is not one of the node's, or an input that is
+missing or does not resolve, leaves the size empty. That includes `multiple` itself: a
+ComfyUI from before 2026-06-08 has no such input, and how it rounded is not guessed. The size of the saved file is not a
+substitute: a picture that was upscaled afterwards would get the wrong one.
 
 `Reroute` and the [switch nodes](#switches) are followed automatically.
 
@@ -703,6 +710,7 @@ hand.
 #### Empty latents
 
 - `EmptyARVideoLatent` · `EmptyChromaRadianceLatentImage` · `EmptyCosmosLatentVideo` · `EmptyFlux2LatentImage` · `EmptyHiDreamO1LatentImage` · `EmptyHunyuanImageLatent` · `EmptyHunyuanLatentVideo` · `EmptyHunyuanVideo15Latent` · `EmptyLatentImage` · `EmptyLTXVLatentVideo` · `EmptyMiniMaxH3LatentAV` · `EmptyMochiLatentVideo` · `EmptyQwenImageLayeredLatentImage` · `EmptySD3LatentImage`
+- `ResolutionSelector` as the source of a width or height (output 0 or 1, calculated from `aspect_ratio`, `megapixels` and `multiple`): `1:1 (Square)` · `2:3 (Portrait Photo)` · `3:2 (Photo)` · `3:4 (Portrait Standard)` · `4:3 (Standard)` · `9:16 (Portrait Widescreen)` · `16:9 (Widescreen)` · `21:9 (Ultrawide)`
 
 <!-- supported-nodes:end -->
 

@@ -197,6 +197,10 @@ def _render(t, r) -> str:
 
     section("Empty latents")
     bullet(_names(_sorted(r.latent_size_classes)))
+    bullet(
+        f"`{t.RESOLUTION_SELECTOR}` as the source of a width or height (output 0 or 1, calculated from "
+        f"`aspect_ratio`, `megapixels` and `multiple`): {_names(t.RESOLUTION_ASPECT_RATIOS)}"
+    )
 
     return "\n".join(out)
 

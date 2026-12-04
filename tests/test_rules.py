@@ -392,6 +392,104 @@ class SizeRules(unittest.TestCase):
         g["4"]["inputs"]["height"] = ref(5)
         self.assertEqual(self.size(g), (1152, 1728))
 
+    def selector_graph(self, **widgets):
+        g = basic_graph()
+        g["4"]["inputs"]["width"] = ref(5, 0)
+        g["4"]["inputs"]["height"] = ref(5, 1)
+        g["5"] = node("ResolutionSelector", **widgets)
+        return g
+
+    def test_resolution_selector_is_calculated_as_the_node_does(self):
+        # (aspect ratio, megapixels, multiple) -> (width, height), by the formula of comfy_extras/nodes_resolution.py
+        for ratio, mp, multiple, expected in (
+            ("3:2 (Photo)", 1.0, 8, (1256, 840)),
+            ("1:1 (Square)", 1.0, 8, (1024, 1024)),
+            ("16:9 (Widescreen)", 1.0, 8, (1368, 768)),
+            ("2:3 (Portrait Photo)", 1.0, 8, (840, 1256)),
+            ("21:9 (Ultrawide)", 2.0, 64, (2240, 960)),
+            ("4:3 (Standard)", 0.25, 16, (592, 448)),
+        ):
+            with self.subTest(ratio=ratio, mp=mp, multiple=multiple):
+                g = self.selector_graph(aspect_ratio=ratio, megapixels=mp, multiple=multiple)
+                self.assertEqual(self.size(g), expected)
+
+    def test_resolution_selector_knows_all_eight_aspect_ratios(self):
+        # 1.0 MP, multiple 8: written out by hand from the node's formula, not from the table of the walker
+        for ratio, expected in (
+            ("1:1 (Square)", (1024, 1024)),
+            ("2:3 (Portrait Photo)", (840, 1256)),
+            ("3:2 (Photo)", (1256, 840)),
+            ("3:4 (Portrait Standard)", (888, 1184)),
+            ("4:3 (Standard)", (1184, 888)),
+            ("9:16 (Portrait Widescreen)", (768, 1368)),
+            ("16:9 (Widescreen)", (1368, 768)),
+            ("21:9 (Ultrawide)", (1568, 672)),
+        ):
+            with self.subTest(ratio=ratio):
+                g = self.selector_graph(aspect_ratio=ratio, megapixels=1.0, multiple=8)
+                self.assertEqual(self.size(g), expected)
+        self.assertEqual(len(graphwalk.RESOLUTION_ASPECT_RATIOS), 8)
+
+    def test_resolution_selector_multiple_as_a_whole_float(self):
+        g = self.selector_graph(aspect_ratio="3:2 (Photo)", megapixels=1.0, multiple=8.0)
+        self.assertEqual(self.size(g), (1256, 840))
+
+    def test_resolution_selector_never_divides_by_a_multiple_below_one(self):
+        # the walker itself must say no (the extraction would catch an error, but then lose the other field too)
+        for multiple in (0, -8, 0.0, -1):
+            with self.subTest(multiple=multiple):
+                g = self.selector_graph(aspect_ratio="3:2 (Photo)", megapixels=1.0, multiple=multiple)
+                self.assertEqual(graphwalk.Walker(g).latent_size(ref(4)), (None, None))
+                self.assertEqual(self.size(g), (None, None))
+
+    def test_resolution_selector_without_multiple_gives_no_size(self):
+        # ComfyUI before 2026-06-08 has no ``multiple``: the node's rounding then is not known here
+        g = self.selector_graph(aspect_ratio="3:2 (Photo)", megapixels=1.0)
+        self.assertEqual(self.size(g), (None, None))
+
+    def test_resolution_selector_with_wired_inputs(self):
+        g = self.selector_graph(aspect_ratio=ref(6), megapixels=ref(7), multiple=ref(8))
+        g["6"] = node("PrimitiveString", value="3:2 (Photo)")
+        g["7"] = node("PrimitiveFloat", value=1.0)
+        g["8"] = node("PrimitiveInt", value=8)
+        self.assertEqual(self.size(g), (1256, 840))
+
+    def test_resolution_selector_only_height_wired(self):
+        g = self.selector_graph(aspect_ratio="3:2 (Photo)", megapixels=1.0, multiple=8)
+        g["4"]["inputs"]["width"] = 640
+        self.assertEqual(self.size(g), (640, 840))
+
+    def test_resolution_selector_with_something_missing_or_unknown_gives_no_size(self):
+        full = dict(aspect_ratio="3:2 (Photo)", megapixels=1.0, multiple=8)
+        for change in (
+            {"aspect_ratio": "5:4 (Not in the node)"},
+            {"aspect_ratio": ["6", 0]},
+            {"aspect_ratio": {"a": 1}},
+            {"megapixels": 0},
+            {"megapixels": True},
+            {"megapixels": "1.0"},
+            {"multiple": 0},
+            {"multiple": 8.5},
+            {"multiple": None},
+            {"multiple": ref(9)},  # nothing resolves there
+        ):
+            with self.subTest(change=change):
+                g = self.selector_graph(**{**full, **change})
+                self.assertEqual(self.size(g), (None, None))
+        for key in full:  # a node without one of its inputs: no guessing of a default
+            g = self.selector_graph(**{k: v for k, v in full.items() if k != key})
+            self.assertEqual(self.size(g), (None, None), key)
+
+    def test_resolution_selector_has_only_two_outputs(self):
+        g = self.selector_graph(aspect_ratio="3:2 (Photo)", megapixels=1.0, multiple=8)
+        g["4"]["inputs"]["width"] = ref(5, 2)
+        self.assertEqual(self.size(g), (None, 840))
+
+    def test_resolution_selector_answers_for_any_input_it_is_wired_to(self):
+        g = self.selector_graph(aspect_ratio="3:2 (Photo)", megapixels=1.0, multiple=8)
+        g["9"]["inputs"]["steps"] = ref(5, 0)
+        self.assertEqual(extract(g)["steps"], 1256)  # what the graph says: output 0 is the width
+
     def test_plain_value_node_as_size_source(self):
         g = basic_graph()
         g["4"]["inputs"]["width"] = ref(5)

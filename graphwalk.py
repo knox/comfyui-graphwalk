@@ -46,6 +46,7 @@ Copyright (c) 2026 knox
 import dataclasses
 import difflib
 import json
+import math
 import re
 import reprlib
 import struct
@@ -285,6 +286,22 @@ LATENT_SIZE_CLASSES = {
 # latent from; the first one that is connected is followed.
 LATENT_INPUTS = ("latent", "latent_image", "samples", "LATENT")
 
+# ComfyUI's ResolutionSelector (comfy_extras/nodes_resolution.py) has no width and height widgets: it
+# computes them, output 0 and 1, from ``aspect_ratio`` (a label from this table), ``megapixels`` and
+# ``multiple``. The walker does the same sum (``Walker._resolution_of``); a label that is not here
+# leaves the size unresolved.
+RESOLUTION_SELECTOR = "ResolutionSelector"
+RESOLUTION_ASPECT_RATIOS = {
+    "1:1 (Square)": (1, 1),
+    "2:3 (Portrait Photo)": (2, 3),
+    "3:2 (Photo)": (3, 2),
+    "3:4 (Portrait Standard)": (3, 4),
+    "4:3 (Standard)": (4, 3),
+    "9:16 (Portrait Widescreen)": (9, 16),
+    "16:9 (Widescreen)": (16, 9),
+    "21:9 (Ultrawide)": (21, 9),
+}
+
 # A "W×H" / "WxH" size inside a label, e.g. "Portrait 2:3 · 1152×1728 · 1.9 MP".
 SIZE_IN_LABEL = re.compile(r"(\d+)\s*[×x]\s*(\d+)")
 
@@ -516,6 +533,7 @@ BUILT_IN_CLASSES = frozenset(
         "StringFunction|pysssss",
         "StringFunction",
         "StringConcatenate",
+        RESOLUTION_SELECTOR,
     }
 )
 
@@ -1283,6 +1301,8 @@ class Walker:
 
     def _scalar_of(self, hop: Hop, field: str, size: bool):
         inputs = hop.inputs
+        if hop.class_type == RESOLUTION_SELECTOR:
+            return self._resolution_of(hop)
         key = self._slot_widget(hop) or (field if field in inputs else None)
         if key is not None:
             val = inputs[key]
@@ -1321,6 +1341,32 @@ class Walker:
         if cached is not None:
             self.log("  = cached widget")
         return cached
+
+    def _resolution_of(self, hop: Hop):
+        """
+        Width (output 0) or height (output 1) of a ``ResolutionSelector``, calculated as the node does:
+        the pixels of ``megapixels`` MP (of 1024 x 1024) in the ratio of ``aspect_ratio``, each side
+        rounded to a ``multiple``. None when an input is missing, wired from something that does
+        not resolve, or not one the node accepts (a ratio label that is not in the table, say).
+        """
+        if hop.slot not in (0, 1):
+            return None
+        label = self.scalar(hop.inputs.get("aspect_ratio"), "aspect_ratio", seen=hop.seen)
+        ratio = RESOLUTION_ASPECT_RATIOS.get(label) if isinstance(label, str) else None
+        megapixels = self.scalar(hop.inputs.get("megapixels"), "megapixels", seen=hop.seen)
+        multiple = self.scalar(hop.inputs.get("multiple"), "multiple", seen=hop.seen)
+        if isinstance(multiple, float) and multiple.is_integer():
+            multiple = int(multiple)
+        number = (int, float)
+        if (
+            ratio is None
+            or isinstance(megapixels, bool) or not isinstance(megapixels, number) or not 0 < megapixels < float("inf")
+            or isinstance(multiple, bool) or not isinstance(multiple, int) or multiple < 1
+        ):
+            return None
+        scale = math.sqrt(megapixels * 1024 * 1024 / (ratio[0] * ratio[1]))
+        self.log(f"  (calculated from {ratio[0]}:{ratio[1]}, {megapixels:g} MP, multiple {multiple})")
+        return round(ratio[hop.slot] * scale / multiple) * multiple
 
     def _size_of(self, hop: Hop, field: str):
         """
