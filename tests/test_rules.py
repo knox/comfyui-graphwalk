@@ -459,6 +459,34 @@ class TextRules(unittest.TestCase):
         self.assertEqual(graphwalk.extract_from_prompt(g, graphwalk.DEFAULT_RULES)["positive"], "")
         self.assertEqual(graphwalk.TEXT_PASSTHROUGH, {})
 
+    def encode_graph(self, **inputs):
+        """The positive prompt is an ImpactWildcardEncode node (5), as the Impact Pack's own nodes wire it."""
+        g = basic_graph()
+        g["5"] = node("ImpactWildcardEncode", mode="populate", seed=1, model=ref(1), clip=ref(1, 1), **inputs)
+        g["9"]["inputs"]["positive"] = ref(5, 2)
+        return g
+
+    def test_impact_wildcard_encode_encodes_its_populated_text(self):
+        g = self.encode_graph(wildcard_text="__x__", populated_text="a red apple")
+        self.assertEqual(extract(g)["positive"], "a red apple")  # not the wildcard text, which is not expanded
+
+    def test_impact_wildcard_encode_with_a_wired_populated_text(self):
+        g = self.encode_graph(wildcard_text=ref(6), populated_text=ref(6))
+        g["6"] = node("PrimitiveString", value="a red apple")
+        self.assertEqual(extract(g)["positive"], "a red apple")
+
+    def test_impact_wildcard_encode_without_populated_text_gives_none(self):
+        # the wildcard text alone is not what was encoded: better empty than wrong
+        self.assertEqual(extract(self.encode_graph(wildcard_text="__x__"))["positive"], "")
+        self.assertEqual(extract(self.encode_graph(wildcard_text="__x__", populated_text=""))["positive"], "")
+
+    def test_impact_wildcard_encode_text_output_is_the_populated_text(self):
+        # the node's fourth output (slot 3) is the text; a consumer wired to it reads the same text
+        g = self.encode_graph(wildcard_text="__x__", populated_text="a red apple")
+        g["2"]["inputs"]["text"] = ref(5, 3)
+        self.assertEqual(graphwalk.Walker(g).text(ref(5, 3)), "a red apple")
+        self.assertEqual(extract(g)["negative"], NEGATIVE)
+
     def test_local_prompt_enhancer_is_not_supported(self):
         g = basic_graph()
         g["5"] = node("LocalPromptEnhancer", prompt="a red apple", output_text="something else")

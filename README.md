@@ -409,6 +409,13 @@ inputs to a string. Encoders with several text inputs give all of them, in the o
 the [node lists](#node-lists); equal texts count once, different ones are joined with a
 line break.
 
+The Impact Pack's `ImpactWildcardEncode` encodes its `populated_text`, the wildcards
+already expanded (as `ImpactWildcardProcessor` outputs it), not the `wildcard_text`; its
+text output (slot 3) is the same text. A `<lora:…>` tag in it is part of the prompt text,
+the LoRA it loads is not read from the node. The `populated_text` is what the node was
+given: in the mode `fixed` it can still hold the wildcard syntax (`{red|green} apple`),
+and it is read as it stands.
+
 A text edge is followed recursively until a string is produced:
 
 | Node | Behaviour |
@@ -594,6 +601,7 @@ hand.
 - `CLIPTextEncodeKandinsky5`: `clip_l` · `qwen25_7b`
 - `CLIPTextEncodeLumina2`: `user_prompt`
 - `CLIPTextEncodePixArtAlpha`: `text`
+- `ImpactWildcardEncode`: `populated_text`
 - `TextEncodeHunyuanVideo_ImageToVideo`: `prompt`
 - `TextEncodeQwenImageEdit`: `prompt`
 - `TextEncodeQwenImageEditPlus`: `prompt`

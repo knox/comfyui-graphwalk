@@ -187,6 +187,10 @@ TEXT_ENCODERS = {
     "CLIPTextEncodeKandinsky5": ("clip_l", "qwen25_7b"),
     "CLIPTextEncodeLumina2": ("user_prompt",),
     "CLIPTextEncodePixArtAlpha": ("text",),
+    # Impact Pack: encodes its ``populated_text`` (the wildcards already expanded), as the
+    # ImpactWildcardProcessor outputs it; the node also applies the <lora:…> tags in it to
+    # its model and clip, which is not read
+    "ImpactWildcardEncode": ("populated_text",),
     "TextEncodeHunyuanVideo_ImageToVideo": ("prompt",),
     "TextEncodeQwenImageEdit": ("prompt",),
     "TextEncodeQwenImageEditPlus": ("prompt",),
