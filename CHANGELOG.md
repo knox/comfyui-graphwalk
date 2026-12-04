@@ -4,6 +4,51 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are in
 `graphwalk.__version__`.
 
+## [2.2.0] - 2026-12-04
+
+The public interface only grows: `Rules` has two new fields, `prompt_savers` and
+`inversions`, both after the others and with a default, so `Rules(...)` made with the 24
+fields of 2.1 still works (it just has neither table); the module has the names
+`PROMPT_SAVERS`, `INVERSIONS`, `RESOLUTION_SELECTOR` and `RESOLUTION_ASPECT_RATIOS`. The
+output changes only where images were read wrongly or not at all, see below. Re-parse
+indexed images to get the new values (README, "Refresh already-indexed images").
+
+### Added
+
+- `ImpactWildcardEncode` (Impact Pack) is a text encoder: it encodes its `populated_text`
+  as it stands (in the mode `fixed` that can still be wildcard syntax). Before, the
+  prompt of a graph that encodes through it was empty.
+- The table `prompt_savers`. Where the conditioning path of a prompt is open (it ends
+  at a node that is no text encoder, at a dead end, or at a text that does not resolve)
+  and the picture was saved by `Image Saver`, or by `Image Saver Simple` through the
+  `Image Saver Metadata` at its `metadata` input, the text at the connected `positive` (or
+  `negative`) input is the prompt. It is only a fallback and never replaces a text. Not
+  used: a text that is empty in the graph itself, a path that ends in a node that blanks
+  the conditioning on purpose (any branch of a merge), a sampler or guider without that
+  input (`BasicGuider` has no negative), a literal in the widget, the `parameters` chunk.
+  `Image Saver (From Pipe)` is not read: the pipe can be edited on the way. The key
+  takes a name or `null` per class; it does not conflict with `save_classes`.
+- The table `inversions` (`BNK_Unsampler`, `FlipSigmas`): an inversion is never a first
+  pass. It may be in any other table as well.
+- `ResolutionSelector` (ComfyUI core) as the source of a width and height. The node has
+  no such widgets, it calculates them from `aspect_ratio`, `megapixels` and `multiple`;
+  the walker does the same sum. A label of the node it does not know, or an input that
+  is missing or does not resolve, leaves the size empty, `multiple` too: a ComfyUI from
+  before 2026-06-08 has none. `ResolutionSelector` is a class the code treats by name
+  (`BUILT_IN_CLASSES`).
+
+### Changed
+
+- A graph with several samplers whose first pass has no recognised empty latent at the
+  start of its way back (img2img, a size picker that has no `Empty…Latent…` name) gives
+  seed, steps, CFG, sampler and scheduler of the sampler at the start of that way, the
+  first pass; before, those of the sampler nearest the output, a hires or detailer pass
+  with fewer steps and a seed of its own. An inversion on that way is not the first
+  pass; where the inversion is the sampler nearest the output, that sampler is read as
+  before. Prompts, model and LoRAs still come from the sampler nearest the output.
+  Graphs with one sampler on the way, and those that start at a known empty latent
+  (which already gave the first pass everywhere), are unchanged.
+
 ## [2.1.1] - 2026-12-03
 
 Documentation only. The comments and docstrings of `graphwalk.py` no longer refer to files

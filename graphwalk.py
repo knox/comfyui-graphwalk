@@ -59,7 +59,7 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import NamedTuple
 
-__version__ = "2.1.1"
+__version__ = "2.2.0"
 
 __all__ = [
     "extract_from_prompt",
