@@ -199,9 +199,17 @@ that made the saved picture, found like this:
    `VAEDecodeTiled` (`samples`), `VAEEncode` (`pixels`) and latent nodes, until a node
    has nothing left to follow, normally an empty latent.
 3. **First pass.** Of the samplers on that way the first pass counts, as in A1111's hires
-   fix: the one whose latent comes from an empty-latent node. Without such a start
-   (img2img: the chain begins at a loaded image) the sampler nearest the output counts.
-   The size is that of the empty latent; without one it stays unresolved.
+   fix: the one whose latent comes from an empty-latent node, and everything is read from
+   it. Without such a start (img2img: the chain begins at a loaded image; or an empty
+   latent that is not in the node lists) the sampler nearest the output gives the prompts,
+   the model and the LoRAs, and only seed, steps, CFG, sampler and scheduler come from the
+   sampler at the start of the way back: a second pass has fewer steps and a seed of its
+   own, which are no settings of the picture. An inversion (`BNK_Unsampler`, or a custom
+   sampler with `FlipSigmas` in its sigmas, see the node lists) is never a first pass: the
+   search stops there and takes the sampler after it, and where the inversion is the sampler
+   nearest the output, the old rule (that sampler) stays. With one sampler on the way nothing
+   differs. There are no hires fields. The size is that of the empty latent; without one it
+   stays unresolved.
 4. **Several output nodes** are tried by node number (`9` before `12`, not by text); the
    first with a sampler behind it decides.
 5. **Fallback.** If no output node leads to a sampler: the first `KSampler` /
@@ -304,7 +312,7 @@ versions with it. In IIB the file is named by the variable `IIB_COMFYUI_PARSER_R
 see [Install](#node-classes-of-your-own-optional).
 
 **The file** is one JSON object. Its keys are the names of the fields of `Rules`, which
-are the table names in lower case (`TEXT_PASSTHROUGH` is `text_passthrough`); all 25 can
+are the table names in lower case (`TEXT_PASSTHROUGH` is `text_passthrough`); all 26 can
 be used, and each takes the form of its table:
 
 - a table that is a set of classes takes a list of class names:
@@ -337,8 +345,9 @@ tables too: a class that is already in one table cannot be added to another (`"s
 ["ConditioningSetArea"]`, `"sigmas_resizers": ["BasicScheduler"]`), and neither can the
 classes the code of the walker treats by name (`Reroute`, the LoRA loaders, `RegexReplace`,
 `StringConcatenate`, …, listed in `BUILT_IN_CLASSES`). The error names the table the class
-is in. One table is about a class's role and not its kind, so it does not conflict:
-`prompt_savers` with `save_classes` (a save node that also holds the prompts). A class of your own can be in several tables (a scheduler that is also a sigmas
+is in. Two tables are about a class's role and not its kind, so they do not conflict:
+`prompt_savers` with `save_classes` (a save node that also holds the prompts), and
+`inversions` with any table. A class of your own can be in several tables (a scheduler that is also a sigmas
 passthrough), as long as the file adds it to all of them at once.
 
 **All or nothing.** The file is checked as a whole before any of it applies: a JSON
@@ -644,6 +653,10 @@ hand.
 - Merge, all inputs (`conditioning_1` · `conditioning_2` · `conditioning_to` · `conditioning_from`): `ConditioningAverage` · `ConditioningCombine` · `ConditioningConcat`
 - No text, whatever feeds them: `ConditioningZeroOut`
 - Any node with both a `positive` and a `negative` input: output slot 0 comes from `positive`, slot 1 from `negative`
+
+#### Inversions
+
+- Never a first pass; a sampler of these classes, or a custom sampler with one of them in its sigmas: `BNK_Unsampler` · `FlipSigmas`
 
 #### Custom sampler inputs
 

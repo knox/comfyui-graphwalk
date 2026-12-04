@@ -138,6 +138,12 @@ def _render(t, r) -> str:
         f"slot 1 from `{second}`"
     )
 
+    section("Inversions")
+    bullet(
+        f"Never a first pass; a sampler of these classes, or a custom sampler with one of them in its sigmas: "
+        f"{_names(_sorted(r.inversions))}"
+    )
+
     section("Custom sampler inputs")
     bullet("Guiders:")
     for cls, guider in r.guiders.items():

@@ -159,6 +159,13 @@ PROMPT_SAVERS = {
     "Image Saver Simple": "metadata",
     "Image Saver Metadata": None,
 }
+# Inversions: a sampler of these classes, or a custom sampler whose sigmas pass through one of these
+# nodes (FlipSigmas), turns a picture back into noise. It is never the first pass of a generation:
+# the search for the first pass stops there and takes the sampler after it.
+INVERSIONS = {
+    "BNK_Unsampler",
+    "FlipSigmas",
+}
 # Inputs a node on the picture's way back takes its picture (or latent) from; the first
 # one that is connected is followed. VAEDecode(Tiled) takes ``samples``, VAEEncode
 # ``pixels``, upscalers ``image``, CreateVideo ``images``, GetVideoComponents ``video``.
@@ -589,12 +596,13 @@ class RulesError(ValueError):
 
 
 # Tables whose classes may be in another table as well, because they say something else about a
-# class than what it is: a save node that holds the prompts.
+# class than what it is: a save node that holds the prompts, a sampler or a sigmas node that inverts.
 _COMPATIBLE = {frozenset(("prompt_savers", "save_classes"))}
+_FLAG_TABLES = {"inversions"}
 
 
 def _compatible(table: str, other: str) -> bool:
-    return frozenset((table, other)) in _COMPATIBLE
+    return table in _FLAG_TABLES or other in _FLAG_TABLES or frozenset((table, other)) in _COMPATIBLE
 
 
 _SWITCH_KINDS = {
@@ -731,6 +739,7 @@ _TABLE_SHAPES = {
     "value_passthrough": _name,
     "switches": _switch,
     "prompt_savers": _optional_name,
+    "inversions": None,
 }
 
 
@@ -800,6 +809,7 @@ class Rules:
     switches: Mapping
     # the fields after these have defaults, so that Rules made with the 24 before them still work
     prompt_savers: Mapping = dataclasses.field(default_factory=dict)
+    inversions: frozenset = frozenset()
 
     def __post_init__(self):
         for table, entry in _TABLE_SHAPES.items():
@@ -930,6 +940,7 @@ DEFAULT_RULES = Rules(
     value_passthrough=VALUE_PASSTHROUGH,
     switches=SWITCHES,
     prompt_savers=PROMPT_SAVERS,
+    inversions=INVERSIONS,
 )
 
 
@@ -1798,15 +1809,29 @@ def _safe(func, default):
         return default
 
 
+def _is_inversion(walker: Walker, hop: Hop) -> bool:
+    """A sampler that turns a picture back into noise: by class, or a custom sampler with such a node in its sigmas."""
+    rules = walker.rules
+    if hop.class_type in rules.inversions:
+        return True
+    if _sampler_kind(hop.class_type, hop.inputs, rules) in ("custom", "advanced"):
+        with walker.quiet():
+            return any(sigmas.class_type in rules.inversions for sigmas in walker.walk(hop.inputs.get("sigmas"), SIGMAS))
+    return False
+
+
 class _Pick(NamedTuple):
     """
     The sampler a graph is read from: ``node_id``, ``node`` and the ``reason`` (for the trace).
-    ``saver``: the output node the picture was written by.
+    ``first``: ``(node_id, node)`` of the first pass, set when seed, steps, CFG, sampler and
+    scheduler are read from there and not from ``node``. ``saver``: the output node the
+    picture was written by.
     """
 
     node_id: str
     node: dict
     reason: str
+    first: tuple | None = None
     saver: dict | None = None
 
 
@@ -1820,7 +1845,9 @@ def _find_output_sampler(walker: Walker):
     decides. From there the picture is followed back (decode, upscale, encode, …) to the
     latent it started from. Of the samplers on that way, the first pass counts, as in A1111's
     hires fix: the one whose latent comes from an empty-latent node. Without such a start
-    (img2img), the sampler nearest the output counts.
+    (img2img, or an empty latent the rules do not know), the sampler nearest the output
+    gives prompt, model and LoRAs, and the one at the start of the way, the first pass,
+    gives seed, steps, CFG, sampler and scheduler.
     """
     prompt, rules = walker.prompt, walker.rules
     nodes = {
@@ -1856,12 +1883,17 @@ def _find_output_sampler(walker: Walker):
                 f"first pass: its latent starts at #{start.node_id} {start.class_type}",
                 saver=saver,
             )
-        return _Pick(
-            samplers[0].node_id,
-            prompt[samplers[0].node_id],
-            "nearest to the output: no empty latent at the start of its way back",
-            saver=saver,
-        )
+        nearest, earliest = samplers[0], samplers[-1]
+        for index, hop in enumerate(samplers):
+            if _is_inversion(walker, hop):  # not a pass of the generation: the first pass is the one after it
+                earliest = samplers[index - 1] if index else nearest
+                break
+        reason = "nearest to the output: no empty latent at the start of its way back"
+        first = None
+        if earliest is not nearest:
+            first = (earliest.node_id, prompt[earliest.node_id])
+            reason += f"; seed, steps, CFG, sampler and scheduler of the first pass #{earliest.node_id}"
+        return _Pick(nearest.node_id, prompt[nearest.node_id], reason, first, saver)
     return None
 
 
@@ -2005,6 +2037,10 @@ def _sampler_sources(walker: Walker, node: dict) -> dict:
     return _ksampler_sources(inputs)
 
 
+# The entries of the sources that are settings of a pass (the rest is prompt, model and latent).
+_SETTINGS = ("seed", "steps", "cfg", "sampler_name", "scheduler")
+
+
 def _extract_fields(walker: Walker, src: dict, saver: dict | None = None) -> dict:
     """
     The result dict for a sampler described by ``src`` (see ``_ksampler_sources``). ``saver``: the
@@ -2066,6 +2102,12 @@ def _extract(prompt, trace: list | None, rules: Rules | None):
     if src is None:  # the sampler's inputs could not be read: as if there were none
         walker.log("(the sampler's inputs could not be read)")
         return None
+    if found.first is not None:
+        first_id, first_node = found.first
+        walker.log(f"first pass #{first_id} {first_node['class_type']}")
+        first = _safe(lambda: _sampler_sources(walker, first_node), None)
+        # the first pass or nothing: the settings of a later pass would be wrong
+        src |= {key: (first[key] if first else (None, key)) for key in _SETTINGS}
     return _extract_fields(walker, src, found.saver)
 
 
@@ -2087,6 +2129,8 @@ def extract_from_prompt(prompt: dict, rules: Rules | None = None) -> dict | None
       ``Walker.saver_text``)
     - ``seed``, ``steps``, ``cfg``: as stored in the graph (int / float, rarely str)
     - ``sampler_name``, ``scheduler``: str or None
+
+    These five are those of the first pass when the graph has several (see ``_find_output_sampler``).
     - ``model_name``: checkpoint / unet file name as in the graph (str)
     - ``width``, ``height``: latent size, None if not from an empty-latent node
     - ``loras``: list of (name, weight) tuples on the sampler's model chain

@@ -72,6 +72,7 @@ NEW = {
         graphwalk.Switch("index", select="which", prefixes=("in",)),
     ),
     "prompt_savers": ({"MyPromptSave": "meta"}, "meta"),
+    "inversions": (["MyInversion"], "MyInversion"),
 }
 
 # One wrong value per table.
@@ -101,13 +102,14 @@ WRONG_FORM = {
     "value_passthrough": {"MyValue": 1},
     "switches": {"MySwitch": {"select": "x"}},
     "prompt_savers": {"MySave": 5},
+    "inversions": {"MyInversion": "x"},
 }
 
 
 class Tables(unittest.TestCase):
     def test_a_field_for_every_table_with_its_content(self):
         self.assertEqual(TABLES, list(graphwalk._TABLE_SHAPES))
-        self.assertEqual(len(TABLES), 25)
+        self.assertEqual(len(TABLES), 26)
         for name in TABLES:
             table = getattr(graphwalk, name.upper())
             value = getattr(DEFAULT_RULES, name)
