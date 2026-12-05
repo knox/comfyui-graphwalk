@@ -6,6 +6,22 @@ reads generation metadata from **ComfyUI** images by walking the workflow graph:
 the node that saved the image back to its sampler, and from there to the nodes that
 actually supplied each value.
 
+> [!IMPORTANT]
+> **This plugin is now part of IIB.** The graph walk was merged into
+> [infinite-image-browsing](https://github.com/zanllp/infinite-image-browsing) as its
+> built-in ComfyUI parser ([#1040](https://github.com/zanllp/infinite-image-browsing/pull/1040))
+> and ships with the first IIB release after v1.12.1.
+> This repository is archived and gets no further updates; please report problems and
+> ideas [to IIB](https://github.com/zanllp/infinite-image-browsing/issues).
+>
+> **Switching to the built-in parser:** once you run an IIB release that includes it,
+> delete `comfyui_graphwalk/` from `plugins/` and restart IIB. A plugin there takes
+> precedence over the built-in parser and would keep the old code. A rules file keeps
+> working unchanged (same variable `IIB_COMFYUI_PARSER_RULES`, same format). At the
+> merge, the built-in parser was the code of plugin 2.2.0.
+>
+> Until then, the plugin keeps working with IIB v1.12.x as described below.
+
 ## Why
 
 IIB's built-in ComfyUI parser only handles simple, linear workflows and fails silently
